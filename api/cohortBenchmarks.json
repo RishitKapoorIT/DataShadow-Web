@@ -1,0 +1,28 @@
+{
+  "version": "2026.12.01",
+  "description": "Read-only synthetic loan cohort benchmarks (zero PII)",
+  "tiers": {
+    "Tier-1": { "loanMultiplier": 1.15, "aprAdjustment": -0.15, "baseCohortSize": 6420 },
+    "Tier-2": { "loanMultiplier": 1.0, "aprAdjustment": 0.0, "baseCohortSize": 4890 },
+    "Tier-3": { "loanMultiplier": 0.88, "aprAdjustment": 0.35, "baseCohortSize": 3110 }
+  },
+  "incomeBands": {
+    "<40k": { "medianLoan": 450000, "approvalBoost": -0.06 },
+    "40k-80k": { "medianLoan": 950000, "approvalBoost": 0.0 },
+    "80k-150k": { "medianLoan": 1750000, "approvalBoost": 0.04 },
+    "150k-250k": { "medianLoan": 2800000, "approvalBoost": 0.07 },
+    "150k+": { "medianLoan": 3200000, "approvalBoost": 0.08, "widenedCohort": true },
+    "250k+": { "medianLoan": 4200000, "approvalBoost": 0.09 }
+  },
+  "dtiBuckets": {
+    "0-20%": { "aprMin": 8.5, "aprMax": 10.2, "approvalRate": 0.91 },
+    "20-35%": { "aprMin": 9.0, "aprMax": 11.0, "approvalRate": 0.82 },
+    "35-50%": { "aprMin": 10.1, "aprMax": 12.6, "approvalRate": 0.58 },
+    "50%+": { "aprMin": 11.8, "aprMax": 14.9, "approvalRate": 0.31 }
+  },
+  "tenureAdjustments": {
+    "12-24m": { "aprDelta": -0.2 },
+    "25-60m": { "aprDelta": 0.0 },
+    "60m+": { "aprDelta": 0.35 }
+  }
+}

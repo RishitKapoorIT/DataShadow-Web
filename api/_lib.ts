@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import cohortBenchmarks from './cohortBenchmarks.json';
 
 const TOKEN_SECRET = process.env.DATASHADOW_TOKEN_SECRET || 'datashadow-ephemeral-dev-secret-2026';
 
@@ -123,7 +124,7 @@ export function validateMinimizedPayload(body: unknown): GateValidationResult {
   return { ok: violations.length === 0, violations };
 }
 
-/** Computes generalized cohort benchmarks without storing or seeing any user identity. */
+/** Computes generalized cohort benchmarks from the read-only cohort dataset without user identity. */
 export function scoreCohort(input: {
   ageBand: string;
   incomeBand: string;
@@ -131,33 +132,38 @@ export function scoreCohort(input: {
   dtiBucket: string;
   tenureBand: string;
 }) {
-  const tierFactor = input.cityTier === 'Tier-1' ? 1.15 : input.cityTier === 'Tier-2' ? 1.0 : 0.88;
-  const incomeBaseMap: Record<string, number> = {
-    '<40k': 450000,
-    '40k-80k': 950000,
-    '80k-150k': 1750000,
-    '150k-250k': 2800000,
-    '150k+': 3200000,
-    '250k+': 4200000,
-  };
-  const dtiPenaltyMap: Record<string, number> = {
-    '0-20%': 0,
-    '20-35%': 0.5,
-    '35-50%': 1.4,
-    '50%+': 2.6,
-  };
+  const tierData =
+    cohortBenchmarks.tiers[input.cityTier as keyof typeof cohortBenchmarks.tiers] ??
+    cohortBenchmarks.tiers['Tier-2'];
+  const incomeData =
+    cohortBenchmarks.incomeBands[input.incomeBand as keyof typeof cohortBenchmarks.incomeBands] ??
+    cohortBenchmarks.incomeBands['40k-80k'];
+  const dtiData =
+    cohortBenchmarks.dtiBuckets[input.dtiBucket as keyof typeof cohortBenchmarks.dtiBuckets] ??
+    cohortBenchmarks.dtiBuckets['20-35%'];
+  const tenureData =
+    cohortBenchmarks.tenureAdjustments[
+      input.tenureBand as keyof typeof cohortBenchmarks.tenureAdjustments
+    ] ?? cohortBenchmarks.tenureAdjustments['25-60m'];
 
-  const baseLoan = incomeBaseMap[input.incomeBand] ?? 1200000;
-  const dtiPenalty = dtiPenaltyMap[input.dtiBucket] ?? 1.0;
+  const cohortApprovalRate = Number(
+    Math.max(0.15, Math.min(0.96, dtiData.approvalRate + incomeData.approvalBoost)).toFixed(2)
+  );
+  const baseAprMin = Number(
+    (dtiData.aprMin + tierData.aprAdjustment + tenureData.aprDelta).toFixed(2)
+  );
+  const baseAprMax = Number(
+    (dtiData.aprMax + tierData.aprAdjustment + tenureData.aprDelta).toFixed(2)
+  );
 
   return {
     cohortId: `${input.cityTier}:${input.incomeBand}:${input.ageBand}`.toLowerCase(),
-    cohortSize: input.incomeBand === '150k+' ? 1840 : 5120,
-    cohortApprovalRate: Number(Math.max(0.32, 0.89 - dtiPenalty * 0.14).toFixed(2)),
-    baseAprMin: Number((8.6 + dtiPenalty * 0.45).toFixed(2)),
-    baseAprMax: Number((10.4 + dtiPenalty * 0.65).toFixed(2)),
+    cohortSize: tierData.baseCohortSize,
+    cohortApprovalRate,
+    baseAprMin,
+    baseAprMax,
     maxDtiAllowed: 0.45,
-    cohortMedianLoan: Math.round(baseLoan * tierFactor),
+    cohortMedianLoan: Math.round(incomeData.medianLoan * tierData.loanMultiplier),
     source: 'REMOTE_SERVER' as const,
   };
 }

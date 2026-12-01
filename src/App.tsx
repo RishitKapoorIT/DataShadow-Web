@@ -1,28 +1,39 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
   Cpu,
-  Lock,
+  HelpCircle,
   Shield,
-  ShieldAlert,
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { classifyProfile } from './engine/classifier';
-import { computeMinimizationMetrics, minimizeProfile } from './engine/minimizer';
-import { evaluateExecutionPolicies } from './engine/policyEngine';
+import { DevToolsGuideModal } from './components/DevToolsGuideModal';
+import { FieldClassificationTable } from './components/FieldClassificationTable';
+import { InspectorPanel } from './components/InspectorPanel';
 import { DEMO_PRESETS, FALLBACK_COHORT_BASELINE } from './engine/presets';
 import { reconstructOfferLocally } from './engine/reconstructor';
 import type {
   ApplicantProfile,
+  AuditEntry,
+  CityTier,
   CohortBenchmarkResponse,
   NetworkState,
   PrivacyMode,
 } from './engine/types';
+import { useDataShadowWorker } from './engine/useDataShadowWorker';
 
 type MobileTab = 'input' | 'decisions' | 'inspector';
+
+function maskToken(token: string): string {
+  if (token.length <= 10) return 'cap_••••';
+  return `cap_••••${token.slice(-6)}`;
+}
+
+function nowTime(): string {
+  return new Date().toTimeString().slice(0, 8);
+}
 
 export default function App() {
   const [profile, setProfile] = useState<ApplicantProfile>(DEMO_PRESETS[0].profile);
@@ -30,23 +41,26 @@ export default function App() {
   const [networkState, setNetworkState] = useState<NetworkState>('online');
   const [naiveMode, setNaiveMode] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('input');
+  const [guideOpen, setGuideOpen] = useState(false);
   const [serverCohort, setServerCohort] = useState<CohortBenchmarkResponse | null>(null);
   const [gateStatus, setGateStatus] = useState<string>('Ready — click Run Zero-Trust Flow');
   const [isProcessing, setIsProcessing] = useState(false);
+  const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
+  const [maskedToken, setMaskedToken] = useState<string | null>(null);
 
-  const classifications = useMemo(() => classifyProfile(profile), [profile]);
-  const policies = useMemo(
-    () => evaluateExecutionPolicies(privacyMode, networkState),
-    [privacyMode, networkState]
-  );
-  const { payload: minimizedPayload } = useMemo(() => minimizeProfile(profile), [profile]);
+  // Anonymous capability token kept strictly in memory (never localStorage)
+  const memoryTokenRef = useRef<string | null>(null);
+
+  const {
+    classifications,
+    policies,
+    minimizedPayload,
+    metrics,
+    workerDurationMs,
+    usedWebWorker,
+  } = useDataShadowWorker(profile, privacyMode, networkState);
 
   const willTransmitRemote = privacyMode === 'balanced' && networkState === 'online';
-  const metrics = useMemo(
-    () => computeMinimizationMetrics(profile, minimizedPayload, classifications, willTransmitRemote),
-    [profile, minimizedPayload, classifications, willTransmitRemote]
-  );
-
   const activeCohort =
     willTransmitRemote && serverCohort ? serverCohort : FALLBACK_COHORT_BASELINE;
   const reconstructedOffer = useMemo(
@@ -54,23 +68,63 @@ export default function App() {
     [profile, activeCohort]
   );
 
+  function appendAudit(entries: Array<Omit<AuditEntry, 'timestamp'>>) {
+    const t = nowTime();
+    setAuditLog((prev) => [
+      ...entries.map((e) => ({ ...e, timestamp: t })),
+      ...prev,
+    ].slice(0, 40));
+  }
+
+  async function ensureMemoryToken(): Promise<string> {
+    if (memoryTokenRef.current) return memoryTokenRef.current;
+    const sessionRes = await fetch('/api/session', { method: 'POST' });
+    const { token } = (await sessionRes.json()) as { token: string };
+    memoryTokenRef.current = token;
+    setMaskedToken(maskToken(token));
+    return token;
+  }
+
   async function runFlow() {
     setIsProcessing(true);
+    const sensitiveCount = classifications.filter((c) => c.sensitivity === 'HIGH').length;
+    const batch: Array<Omit<AuditEntry, 'timestamp'>> = [
+      {
+        stage: 'CLASSIFY',
+        message: `Scanned ${classifications.length} fields (${sensitiveCount} HIGH sensitivity) in ${
+          usedWebWorker ? 'Web Worker' : 'local thread'
+        }`,
+      },
+      {
+        stage: 'MINIMIZE',
+        message: `Reduced payload by ${metrics.byteReductionPct}% (${metrics.rawBytes}B → ${metrics.minimizedBytes}B)`,
+      },
+    ];
+
+    if (minimizedPayload.guardrailsApplied.length > 0) {
+      batch.push({ stage: 'GUARDRAIL', message: minimizedPayload.guardrailsApplied[0] });
+    }
+
     try {
       if (!willTransmitRemote) {
         setServerCohort(null);
-        setGateStatus(
+        const msg =
           privacyMode === 'max_privacy'
             ? 'Max Privacy: 0 bytes transmitted — computed 100% locally'
-            : 'Offline Mode: using cached cohort baseline & queuing sync'
-        );
+            : 'Offline Mode: using cached cohort baseline & queuing sync';
+        setGateStatus(msg);
+        batch.push({ stage: 'POLICY', message: msg });
+        batch.push({
+          stage: 'RECONSTRUCT',
+          message: 'Personalized offer assembled locally from cached cohort baseline',
+        });
+        appendAudit(batch);
         return;
       }
 
+      const token = await ensureMemoryToken();
+
       if (naiveMode) {
-        // Demo-only: show what happens if raw PII is sent to the Zero-Trust Server Gate
-        const sessionRes = await fetch('/api/session', { method: 'POST' });
-        const { token } = (await sessionRes.json()) as { token: string };
         const res = await fetch('/api/process', {
           method: 'POST',
           headers: {
@@ -80,14 +134,14 @@ export default function App() {
           body: JSON.stringify(profile),
         });
         const data = (await res.json()) as { error?: string; violations?: string[] };
-        setGateStatus(
-          `Naive Mode blocked (${res.status}): ${data.violations?.[0] || data.error || 'Rejected'}`
-        );
+        const msg = `Naive Mode blocked (${res.status}): ${
+          data.violations?.[0] || data.error || 'Rejected'
+        }`;
+        setGateStatus(msg);
+        batch.push({ stage: 'GATE', message: msg });
+        appendAudit(batch);
         return;
       }
-
-      const sessionRes = await fetch('/api/session', { method: 'POST' });
-      const { token } = (await sessionRes.json()) as { token: string };
 
       const wireBody = {
         ageBand: minimizedPayload.ageBand,
@@ -106,17 +160,41 @@ export default function App() {
         body: JSON.stringify(wireBody),
       });
 
+      if (res.status === 401) {
+        memoryTokenRef.current = null;
+        setMaskedToken(null);
+        setGateStatus('Capability token expired — click Run again to refresh');
+        appendAudit(batch);
+        return;
+      }
+
       if (!res.ok) {
         setGateStatus(`Server Gate returned ${res.status}`);
+        batch.push({ stage: 'GATE', message: `Server Gate returned HTTP ${res.status}` });
+        appendAudit(batch);
         return;
       }
 
       const cohort = (await res.json()) as CohortBenchmarkResponse;
       setServerCohort(cohort);
       setGateStatus('200 OK — Minimized cohort benchmarks received & reconstructed locally');
+      batch.push({
+        stage: 'NETWORK',
+        message: `Sent 5 generalized fields (${metrics.minimizedBytes}B, 0 PII) → received cohort ${cohort.cohortId}`,
+      });
+      batch.push({
+        stage: 'RECONSTRUCT',
+        message: 'Joined server cohort rates with exact local finances in browser',
+      });
+      appendAudit(batch);
     } catch {
       setGateStatus('Network unreachable — fell back to local cached cohort');
       setServerCohort(null);
+      batch.push({
+        stage: 'NETWORK',
+        message: 'Network unreachable — fell back to cached cohort baseline',
+      });
+      appendAudit(batch);
     } finally {
       setIsProcessing(false);
     }
@@ -144,6 +222,15 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setGuideOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-sky-400" />
+              How to Verify
+            </button>
+
+            <button
+              type="button"
               onClick={() => setNetworkState((n) => (n === 'online' ? 'offline' : 'online'))}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
                 networkState === 'online'
@@ -168,7 +255,28 @@ export default function App() {
         </div>
       </header>
 
-      {/* Mobile Tab Switcher (prevents cramped stacking on < 768px) */}
+      {/* Plain-English 4-Step Guided Strip */}
+      <div className="border-b border-slate-800/80 bg-slate-900/40 px-4 py-2">
+        <div className="max-w-7xl mx-auto grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] text-slate-300">
+          <div>
+            <span className="font-semibold text-emerald-400">1. Local Scan:</span> Private IDs stay
+            on your device
+          </div>
+          <div>
+            <span className="font-semibold text-sky-400">2. Minimize:</span> Only broad ranges leave
+          </div>
+          <div>
+            <span className="font-semibold text-indigo-400">3. Cohort Lookup:</span> Server checks
+            group rates (422 blocks PII)
+          </div>
+          <div>
+            <span className="font-semibold text-amber-400">4. Reconstruct:</span> Personal offer
+            built locally
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile Tab Switcher */}
       <div className="md:hidden border-b border-slate-800 bg-slate-900/50 px-3 py-2 flex gap-2">
         {(['input', 'decisions', 'inspector'] as const).map((tab) => (
           <button
@@ -187,7 +295,7 @@ export default function App() {
       </div>
 
       {/* Main Responsive Split-Pane Workspace */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 lg:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 lg:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-start">
         {/* LEFT PANEL: Input & Controls */}
         <section
           className={`xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4 ${
@@ -201,7 +309,6 @@ export default function App() {
             </span>
           </div>
 
-          {/* 1-Click Presets */}
           <div className="flex flex-wrap gap-1.5">
             {DEMO_PRESETS.map((preset) => (
               <button
@@ -215,8 +322,7 @@ export default function App() {
             ))}
           </div>
 
-          {/* Privacy & Naive Mode Controls */}
-          <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               onClick={() => setPrivacyMode('balanced')}
@@ -255,7 +361,6 @@ export default function App() {
             />
           </label>
 
-          {/* Compact Structured Inputs */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             <label className="space-y-1">
               <span className="text-slate-400">Full Name (PII)</span>
@@ -266,10 +371,42 @@ export default function App() {
               />
             </label>
             <label className="space-y-1">
-              <span className="text-slate-400">PAN (Regex)</span>
+              <span className="text-slate-400">Email (Regex PII)</span>
+              <input
+                value={profile.email}
+                onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Phone (Regex PII)</span>
+              <input
+                value={profile.phone}
+                onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">PAN (Regex PII)</span>
               <input
                 value={profile.pan}
                 onChange={(e) => setProfile({ ...profile, pan: e.target.value })}
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Aadhaar-like ID (Verhoeff)</span>
+              <input
+                value={profile.aadhaarId}
+                onChange={(e) => setProfile({ ...profile, aadhaarId: e.target.value })}
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Card Number (Luhn)</span>
+              <input
+                value={profile.cardNumber}
+                onChange={(e) => setProfile({ ...profile, cardNumber: e.target.value })}
                 className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
               />
             </label>
@@ -305,6 +442,20 @@ export default function App() {
               />
             </label>
             <label className="space-y-1">
+              <span className="text-slate-400">City Tier</span>
+              <select
+                value={profile.cityTier}
+                onChange={(e) =>
+                  setProfile({ ...profile, cityTier: e.target.value as CityTier })
+                }
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              >
+                <option value="Tier-1">Tier-1</option>
+                <option value="Tier-2">Tier-2</option>
+                <option value="Tier-3">Tier-3</option>
+              </select>
+            </label>
+            <label className="space-y-1">
               <span className="text-slate-400">Requested Loan (₹)</span>
               <input
                 type="number"
@@ -315,10 +466,21 @@ export default function App() {
                 className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
               />
             </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">Tenure (Months)</span>
+              <input
+                type="number"
+                value={profile.tenureMonths}
+                onChange={(e) =>
+                  setProfile({ ...profile, tenureMonths: Number(e.target.value) || 12 })
+                }
+                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
+              />
+            </label>
           </div>
         </section>
 
-        {/* CENTER PANEL: Policy Decisions & Reconstructed Offer */}
+        {/* CENTER PANEL: Classifier, Policy Decisions & Reconstructed Offer */}
         <section
           className={`xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4 ${
             mobileTab === 'decisions' ? 'block' : 'hidden md:block'
@@ -326,7 +488,7 @@ export default function App() {
         >
           <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
             <Cpu className="w-4 h-4 text-emerald-400" />
-            2. Policy Engine & Local Reconstruction
+            2. Classify, Route &amp; Reconstruct
           </h2>
 
           {/* Reconstructed Offer Card */}
@@ -365,9 +527,11 @@ export default function App() {
             </div>
           </div>
 
+          <FieldClassificationTable classifications={classifications} />
+
           {/* Operation Policy Decisions */}
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-400">Computation Routing</div>
+            <div className="text-xs font-medium text-slate-300">Computation Routing</div>
             <div className="space-y-1.5">
               {policies.map((p) => (
                 <div
@@ -397,71 +561,25 @@ export default function App() {
 
         {/* RIGHT PANEL: Zero-Trust Inspector */}
         <section
-          className={`md:col-span-2 xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4 ${
+          className={`md:col-span-2 xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 ${
             mobileTab === 'inspector' ? 'block' : 'hidden md:block'
           }`}
         >
-          <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-            <Lock className="w-4 h-4 text-sky-400" />
-            3. Zero-Trust Payload Inspector
-          </h2>
-
-          {/* Live Metrics */}
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-              <div className="text-[11px] text-slate-400">Reduction</div>
-              <div className="text-base font-bold text-emerald-400">
-                {metrics.byteReductionPct}%
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-              <div className="text-[11px] text-slate-400">Fields Sent</div>
-              <div className="text-base font-bold text-sky-400">
-                {metrics.fieldsTransmitted}/{metrics.totalFields}
-              </div>
-            </div>
-            <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-              <div className="text-[11px] text-slate-400">PII Blocked</div>
-              <div className="text-base font-bold text-rose-400">
-                {metrics.sensitiveFieldsBlocked}
-              </div>
-            </div>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="text-slate-300">{gateStatus}</span>
-          </div>
-
-          {minimizedPayload.guardrailsApplied.length > 0 && (
-            <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
-              {minimizedPayload.guardrailsApplied[0]}
-            </div>
-          )}
-
-          {/* Transmitted JSON */}
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-slate-400">
-              Minimized Wire Payload ({metrics.minimizedBytes} B vs {metrics.rawBytes} B raw)
-            </div>
-            <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-emerald-300 overflow-x-auto">
-              {JSON.stringify(
-                willTransmitRemote
-                  ? {
-                      ageBand: minimizedPayload.ageBand,
-                      incomeBand: minimizedPayload.incomeBand,
-                      cityTier: minimizedPayload.cityTier,
-                      dtiBucket: minimizedPayload.dtiBucket,
-                      tenureBand: minimizedPayload.tenureBand,
-                    }
-                  : { status: '0 bytes transmitted (local execution)' },
-                null,
-                2
-              )}
-            </pre>
-          </div>
+          <InspectorPanel
+            profile={profile}
+            minimizedPayload={minimizedPayload}
+            metrics={metrics}
+            willTransmitRemote={willTransmitRemote}
+            gateStatus={gateStatus}
+            auditLog={auditLog}
+            maskedToken={maskedToken}
+            usedWebWorker={usedWebWorker}
+            workerDurationMs={workerDurationMs}
+          />
         </section>
       </main>
+
+      <DevToolsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   issueCapabilityToken,
+  scoreCohort,
   validateMinimizedPayload,
   verifyCapabilityToken,
 } from '../../../api/_lib';
@@ -107,5 +108,16 @@ describe('DataShadow Zero-Trust Engine', () => {
     });
     expect(piiGate.ok).toBe(false);
     expect(piiGate.violations.length).toBeGreaterThan(0);
+
+    const cohort = scoreCohort({
+      ageBand: '25-34',
+      incomeBand: '80k-150k',
+      cityTier: 'Tier-1',
+      dtiBucket: '0-20%',
+      tenureBand: '25-60m',
+    });
+    expect(cohort.source).toBe('REMOTE_SERVER');
+    expect(cohort.cohortMedianLoan).toBeGreaterThan(0);
+    expect(cohort.baseAprMin).toBeLessThan(cohort.baseAprMax);
   });
 });
