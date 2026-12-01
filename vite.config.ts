@@ -1,0 +1,81 @@
+import { defineConfig, type Plugin } from 'vite';
+import react from '@vitejs/plugin-react';
+import { issueCapabilityToken, scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './api/_lib';
+
+function localZeroTrustApiPlugin(): Plugin {
+  return {
+    name: 'datashadow-local-api',
+    configureServer(server) {
+      server.middlewares.use('/api', (req, res, next) => {
+        const url = req.url || '';
+        const sendJson = (status: number, data: unknown) => {
+          res.statusCode = status;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify(data));
+        };
+
+        if (url === '/health' && req.method === 'GET') {
+          sendJson(200, {
+            status: 'ok',
+            service: 'DataShadow Zero-Trust Cohort API (local dev)',
+            timestamp: new Date().toISOString(),
+          });
+          return;
+        }
+
+        if (url === '/session' && req.method === 'POST') {
+          sendJson(200, issueCapabilityToken());
+          return;
+        }
+
+        if (url === '/process' && req.method === 'POST') {
+          let raw = '';
+          req.on('data', (chunk) => {
+            raw += chunk;
+          });
+          req.on('end', () => {
+            const auth = verifyCapabilityToken(req.headers.authorization);
+            if (!auth.valid) {
+              sendJson(401, { error: auth.reason });
+              return;
+            }
+            let body: unknown;
+            try {
+              body = raw ? JSON.parse(raw) : {};
+            } catch {
+              sendJson(400, { error: 'Invalid JSON body' });
+              return;
+            }
+            const gate = validateMinimizedPayload(body);
+            if (!gate.ok) {
+              sendJson(422, {
+                error: 'Zero-Trust Server Gate rejected raw or disallowed payload',
+                violations: gate.violations,
+              });
+              return;
+            }
+            sendJson(
+              200,
+              scoreCohort(
+                body as {
+                  ageBand: string;
+                  incomeBand: string;
+                  cityTier: string;
+                  dtiBucket: string;
+                  tenureBand: string;
+                }
+              )
+            );
+          });
+          return;
+        }
+
+        next();
+      });
+    },
+  };
+}
+
+export default defineConfig({
+  plugins: [react(), localZeroTrustApiPlugin()],
+});
