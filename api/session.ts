@@ -1,4 +1,4 @@
-import { issueCapabilityToken } from './_lib';
+import { issueCapabilityToken } from './_lib.js';
 
 export default function handler(
   req: { method?: string },

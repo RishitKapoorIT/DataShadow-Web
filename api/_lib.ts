@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import cohortBenchmarks from './cohortBenchmarks.json';
+import fs from 'node:fs';
+
+const cohortBenchmarks = JSON.parse(
+  fs.readFileSync(new URL('./cohortBenchmarks.json', import.meta.url), 'utf8')
+) as typeof import('./cohortBenchmarks.json');
 
 const TOKEN_SECRET = process.env.DATASHADOW_TOKEN_SECRET || 'datashadow-ephemeral-dev-secret-2026';
 

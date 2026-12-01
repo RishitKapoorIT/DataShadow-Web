@@ -1,4 +1,4 @@
-import { scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './_lib';
+import { scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './_lib.js';
 
 export default function handler(
   req: { method?: string; headers?: Record<string, string | undefined>; body?: unknown },
