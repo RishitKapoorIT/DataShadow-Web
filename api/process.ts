@@ -1,15 +1,26 @@
-import { scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './_lib.js';
+import {
+  applySecurityAndRateLimit,
+  scoreCohort,
+  validateMinimizedPayload,
+  verifyCapabilityToken,
+  type ApiRequestLike,
+  type ApiResponseLike,
+} from './_lib.js';
 
-export default function handler(
-  req: { method?: string; headers?: Record<string, string | undefined>; body?: unknown },
-  res: { status: (code: number) => { json: (data: unknown) => void } }
-) {
+export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
+  if (!applySecurityAndRateLimit(req, res)) return;
+  if (req.method === 'OPTIONS') {
+    res.status(200).json({ ok: true });
+    return;
+  }
   if (req.method !== 'POST') {
     res.status(405).json({ error: 'Method not allowed' });
     return;
   }
 
-  const auth = verifyCapabilityToken(req.headers?.authorization);
+  const rawAuth = req.headers?.authorization;
+  const authHeader = Array.isArray(rawAuth) ? rawAuth[0] : rawAuth;
+  const auth = verifyCapabilityToken(authHeader);
   if (!auth.valid) {
     res.status(401).json({ error: auth.reason });
     return;

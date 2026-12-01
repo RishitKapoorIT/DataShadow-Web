@@ -7,6 +7,76 @@ const cohortBenchmarks = JSON.parse(
 
 const TOKEN_SECRET = process.env.DATASHADOW_TOKEN_SECRET || 'datashadow-ephemeral-dev-secret-2026';
 
+const ALLOWED_ORIGINS = new Set([
+  'https://datashadow-web.vercel.app',
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+]);
+
+const RATE_LIMIT_MAX = 60;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export interface ApiRequestLike {
+  method?: string;
+  headers?: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string };
+  body?: unknown;
+}
+
+export interface ApiResponseLike {
+  setHeader: (name: string, value: string) => void;
+  status: (code: number) => { json: (data: unknown) => void };
+}
+
+/** Sets defensive security headers, strict CORS origin, and rate-limit headers. */
+export function applySecurityAndRateLimit(req: ApiRequestLike, res: ApiResponseLike): boolean {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
+  res.setHeader('X-Frame-Options', 'DENY');
+
+  const rawOrigin = req.headers?.origin;
+  const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
+  if (origin && (ALLOWED_ORIGINS.has(origin) || origin.endsWith('.vercel.app'))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  } else {
+    res.setHeader('Access-Control-Allow-Origin', 'https://datashadow-web.vercel.app');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+  const fwd = req.headers?.['x-forwarded-for'];
+  const clientIp =
+    (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    'local';
+
+  const now = Date.now();
+  const entry = rateBuckets.get(clientIp);
+  if (!entry || now > entry.resetAt) {
+    const resetAt = now + RATE_LIMIT_WINDOW_MS;
+    rateBuckets.set(clientIp, { count: 1, resetAt });
+    res.setHeader('X-RateLimit-Limit', String(RATE_LIMIT_MAX));
+    res.setHeader('X-RateLimit-Remaining', String(RATE_LIMIT_MAX - 1));
+    res.setHeader('X-RateLimit-Reset', String(Math.ceil(resetAt / 1000)));
+    return true;
+  }
+
+  entry.count += 1;
+  const remaining = Math.max(0, RATE_LIMIT_MAX - entry.count);
+  res.setHeader('X-RateLimit-Limit', String(RATE_LIMIT_MAX));
+  res.setHeader('X-RateLimit-Remaining', String(remaining));
+  res.setHeader('X-RateLimit-Reset', String(Math.ceil(entry.resetAt / 1000)));
+
+  if (entry.count > RATE_LIMIT_MAX) {
+    res.status(429).json({ error: 'Rate limit exceeded. Try again shortly.' });
+    return false;
+  }
+  return true;
+}
+
 export interface CapabilityPayload {
   scopes: string[];
   iat: number;
