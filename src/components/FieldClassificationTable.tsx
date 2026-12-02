@@ -8,46 +8,42 @@ export function FieldClassificationTable({ classifications }: FieldClassificatio
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-slate-300">
-          Sensitive Field Classifier ({classifications.length} fields)
+        <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+          Field Classifier ({classifications.length} fields)
         </span>
-        <span className="text-[11px] text-slate-400">Luhn · Verhoeff · Regex</span>
+        <span className="font-mono text-[11px] text-muted">Luhn · Verhoeff · Regex</span>
       </div>
 
-      <div className="max-h-56 overflow-y-auto rounded-lg border border-slate-800 divide-y divide-slate-800/80 bg-slate-950/60">
-        {classifications.map((item) => (
-          <div
-            key={item.field}
-            className="px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="font-mono font-semibold text-slate-200">{item.field}</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-400 text-[10px]">
-                  {item.detector}
-                </span>
+      <div className="max-h-60 overflow-y-auto rounded-card border border-hairline divide-y divide-hairline bg-surface">
+        {classifications.map((item) => {
+          const isLocal = item.sensitivity !== 'LOW';
+          return (
+            <div
+              key={item.field}
+              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="font-mono font-medium text-ink">{item.field}</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-muted">
+                    {item.detector}
+                  </span>
+                </div>
+                <div className="text-[11px] text-muted truncate">{item.reason}</div>
               </div>
-              <div className="text-slate-400 truncate">{item.reason}</div>
-            </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
               <span
-                className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
-                  item.sensitivity === 'HIGH'
-                    ? 'bg-rose-500/15 text-rose-300'
-                    : item.sensitivity === 'MEDIUM'
-                    ? 'bg-amber-500/15 text-amber-300'
-                    : 'bg-emerald-500/15 text-emerald-300'
+                className={`shrink-0 font-mono text-[10px] px-2 py-0.5 rounded border ${
+                  isLocal
+                    ? 'border-forest/30 bg-forest/5 text-forest'
+                    : 'border-clay/30 bg-clay/5 text-clay'
                 }`}
               >
-                {item.sensitivity}
-              </span>
-              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]">
-                {item.sensitivity === 'LOW' ? 'SAFE' : 'LOCAL'}
+                {isLocal ? 'LOCAL ONLY' : 'BANDED'}
               </span>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );

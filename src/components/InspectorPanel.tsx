@@ -1,33 +1,28 @@
 import { useState } from 'react';
-import {
-  CloudOff,
-  Database,
-  Download,
-  FileText,
-  KeyRound,
-  Lock,
-  RefreshCw,
-  ShieldAlert,
-} from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Lock, RefreshCw } from 'lucide-react';
 import { buildPrivacyReceipt, formatReceiptMarkdown } from '../engine/auditExport';
 import type { QueuedCohortJob } from '../engine/offlineStore';
 import type {
   ApplicantProfile,
   AuditEntry,
+  FieldClassification,
   MinimizationMetrics,
   MinimizedPayload,
   PolicyDecision,
 } from '../engine/types';
+import { FieldClassificationTable } from './FieldClassificationTable';
 
-type InspectorTab = 'diff' | 'audit' | 'queue' | 'security';
+type TechTab = 'diff' | 'classifier' | 'audit' | 'queue' | 'security';
 
 interface InspectorPanelProps {
   profile: ApplicantProfile;
   minimizedPayload: MinimizedPayload;
   metrics: MinimizationMetrics;
+  classifications: FieldClassification[];
   policies: PolicyDecision[];
   willTransmitRemote: boolean;
   gateStatus: string;
+  gateBlocked: boolean;
   auditLog: AuditEntry[];
   queuedJobs: QueuedCohortJob[];
   onFlushQueue: () => void;
@@ -47,13 +42,24 @@ function downloadTextFile(filename: string, content: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
+const STAYED_LOCAL = [
+  'Full name',
+  'Email & phone',
+  'PAN & Aadhaar ID',
+  'Card number',
+  'Exact income & EMI',
+  'Requested loan',
+];
+
 export function InspectorPanel({
   profile,
   minimizedPayload,
   metrics,
+  classifications,
   policies,
   willTransmitRemote,
   gateStatus,
+  gateBlocked,
   auditLog,
   queuedJobs,
   onFlushQueue,
@@ -62,7 +68,8 @@ export function InspectorPanel({
   usedWebWorker,
   workerDurationMs,
 }: InspectorPanelProps) {
-  const [tab, setTab] = useState<InspectorTab>('diff');
+  const [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useState<TechTab>('diff');
 
   const wireObject = willTransmitRemote
     ? {
@@ -74,225 +81,326 @@ export function InspectorPanel({
       }
     : { status: '0 bytes transmitted (local execution only)' };
 
+  const transmittedRows = [
+    { label: 'Age range', value: minimizedPayload.ageBand },
+    { label: 'Income range', value: minimizedPayload.incomeBand },
+    { label: 'City tier', value: minimizedPayload.cityTier },
+    { label: 'Debt-to-income', value: minimizedPayload.dtiBucket },
+    { label: 'Tenure', value: minimizedPayload.tenureBand },
+  ];
+
   return (
-    <div className="space-y-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-          <Lock className="w-4 h-4 text-sky-400" />
-          3. Zero-Trust Inspector
-        </h2>
-        <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-          {usedWebWorker ? `Web Worker (${workerDurationMs}ms)` : `Local (${workerDurationMs}ms)`}
-        </span>
-      </div>
-
-      {/* Live Metrics */}
-      <div className="grid grid-cols-3 gap-2 text-center">
-        <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-          <div className="text-[11px] text-slate-400">Bytes Saved</div>
-          <div className="text-base font-bold text-emerald-400">{metrics.byteReductionPct}%</div>
-        </div>
-        <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-          <div className="text-[11px] text-slate-400">Fields Sent</div>
-          <div className="text-base font-bold text-sky-400">
-            {metrics.fieldsTransmitted}/{metrics.totalFields}
-          </div>
-        </div>
-        <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800">
-          <div className="text-[11px] text-slate-400">PII Blocked</div>
-          <div className="text-base font-bold text-rose-400">{metrics.sensitiveFieldsBlocked}</div>
-        </div>
-      </div>
-
-      <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs flex items-center gap-2">
-        <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-        <span className="text-slate-300">{gateStatus}</span>
-      </div>
-
-      {minimizedPayload.guardrailsApplied.length > 0 && (
-        <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
-          {minimizedPayload.guardrailsApplied[0]}
-        </div>
-      )}
-
-      {/* Inspector Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-2">
-        {(
-          [
-            { id: 'diff', label: 'Payload', icon: FileText },
-            { id: 'audit', label: `Audit (${auditLog.length})`, icon: ShieldAlert },
-            { id: 'queue', label: `Queue (${queuedJobs.length})`, icon: CloudOff },
-            { id: 'security', label: 'Token & DB', icon: KeyRound },
-          ] as const
-        ).map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition ${
-              tab === id
-                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
+    <div className="space-y-5">
+      {/* 3 Headline Numbers (Max 3 visible by default) */}
+      <div className="bg-surface border border-hairline rounded-card p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-serif text-lg font-medium text-ink">Privacy Ledger</h3>
+          <span
+            className={`font-mono text-[11px] px-2 py-0.5 rounded border ${
+              gateBlocked
+                ? 'border-crimson/40 text-crimson bg-crimson/5'
+                : 'border-hairline text-muted bg-paper'
             }`}
           >
-            <Icon className="w-3.5 h-3.5" />
-            {label}
-          </button>
-        ))}
+            {gateBlocked ? '422 Blocked' : 'Gate Ready'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3 border-y border-hairline py-3.5">
+          <div>
+            <div className="font-serif text-2xl sm:text-3xl font-medium text-ink">
+              {metrics.fieldsTransmitted}
+              <span className="text-base text-muted">/{metrics.totalFields}</span>
+            </div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+              Fields shared
+            </div>
+          </div>
+          <div>
+            <div className="font-serif text-2xl sm:text-3xl font-medium text-forest">
+              {metrics.byteReductionPct}%
+            </div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+              Fewer bytes
+            </div>
+          </div>
+          <div>
+            <div
+              className={`font-serif text-2xl sm:text-3xl font-medium ${
+                gateBlocked ? 'text-crimson' : 'text-ink'
+              }`}
+            >
+              {gateBlocked ? '422' : '0'}
+            </div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+              {gateBlocked ? 'Unsafe blocked' : 'Raw PII sent'}
+            </div>
+          </div>
+        </div>
+
+        {/* Plain-English Two-Column Ledger */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-clay">
+              {willTransmitRemote ? 'Shared with server' : 'Not shared (local only)'}
+            </div>
+            <ul className="space-y-1.5">
+              {transmittedRows.map((row) => (
+                <li
+                  key={row.label}
+                  className="flex items-center justify-between py-1 border-b border-hairline/70"
+                >
+                  <span className="text-muted">{row.label}</span>
+                  <span className="font-mono text-ink">
+                    {willTransmitRemote ? row.value : '—'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-forest">
+              Kept on this device
+            </div>
+            <ul className="space-y-1.5">
+              {STAYED_LOCAL.map((item) => (
+                <li
+                  key={item}
+                  className="flex items-center justify-between py-1 border-b border-hairline/70"
+                >
+                  <span className="text-ink">{item}</span>
+                  <Lock className="w-3 h-3 text-forest shrink-0" />
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        <p className="text-xs text-muted">{gateStatus}</p>
+
+        {minimizedPayload.guardrailsApplied.length > 0 && (
+          <div className="p-2.5 rounded-card bg-paper border border-hairline text-xs text-ink">
+            {minimizedPayload.guardrailsApplied[0]}
+          </div>
+        )}
+
+        {/* Progressive Disclosure Toggle */}
+        <button
+          type="button"
+          onClick={() => setExpanded((e) => !e)}
+          aria-expanded={expanded}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-ink hover:text-forest transition"
+        >
+          {expanded ? 'Hide technical details' : 'View technical details'}
+          {expanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
       </div>
 
-      {tab === 'diff' && (
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-emerald-300">
-              DataShadow Wire Payload ({metrics.minimizedBytes} B — Sent to Server)
-            </div>
-            <pre className="p-2.5 rounded-lg bg-slate-950 border border-emerald-500/30 text-[11px] text-emerald-300 overflow-x-auto">
-              {JSON.stringify(wireObject, null, 2)}
-            </pre>
-          </div>
-
-          <div className="space-y-1">
-            <div className="text-[11px] font-medium text-rose-300">
-              Naive App Payload ({metrics.rawBytes} B — Blocked from Leaving)
-            </div>
-            <pre className="p-2.5 rounded-lg bg-slate-950 border border-rose-500/30 text-[11px] text-rose-300/90 overflow-x-auto max-h-44">
-              {JSON.stringify(profile, null, 2)}
-            </pre>
-          </div>
-        </div>
-      )}
-
-      {tab === 'audit' && (
-        <div className="space-y-2.5">
+      {/* Collapsible Technical Proof */}
+      {expanded && (
+        <div className="bg-surface border border-hairline rounded-card p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-400">Zero-PII Proof Receipt</span>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  const receipt = buildPrivacyReceipt(metrics, minimizedPayload, policies, auditLog);
-                  downloadTextFile(
-                    'datashadow-privacy-receipt.json',
-                    JSON.stringify(receipt, null, 2),
-                    'application/json'
-                  );
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700"
-              >
-                <Download className="w-3 h-3" />
-                JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const receipt = buildPrivacyReceipt(metrics, minimizedPayload, policies, auditLog);
-                  downloadTextFile(
-                    'datashadow-privacy-receipt.md',
-                    formatReceiptMarkdown(receipt),
-                    'text/markdown'
-                  );
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700"
-              >
-                <Download className="w-3 h-3" />
-                MD
-              </button>
-            </div>
+            <span className="font-mono text-[11px] uppercase tracking-wider text-muted">
+              Technical Proof
+            </span>
+            <span className="font-mono text-[11px] text-muted">
+              {usedWebWorker ? `Web Worker (${workerDurationMs}ms)` : `Local (${workerDurationMs}ms)`}
+            </span>
           </div>
 
-          <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
-          {auditLog.length === 0 ? (
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400">
-              Click <strong>Run Zero-Trust Flow</strong> to record live security events.
-            </div>
-          ) : (
-            auditLog.map((entry, idx) => (
-              <div
-                key={`${entry.timestamp}-${idx}`}
-                className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] flex items-start gap-2"
+          <div className="flex flex-wrap gap-1.5 border-b border-hairline pb-2.5">
+            {(
+              [
+                { id: 'diff', label: 'Payload Diff' },
+                { id: 'classifier', label: 'Classifier' },
+                { id: 'audit', label: `Audit (${auditLog.length})` },
+                { id: 'queue', label: `Queue (${queuedJobs.length})` },
+                { id: 'security', label: 'Token & DB' },
+              ] as const
+            ).map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`px-2.5 py-1 rounded-card text-xs font-medium border transition ${
+                  tab === id
+                    ? 'bg-ink text-surface border-ink'
+                    : 'bg-paper text-muted hover:text-ink border-hairline'
+                }`}
               >
-                <span className="font-mono text-slate-500 shrink-0">{entry.timestamp}</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-800 text-sky-300 font-semibold shrink-0">
-                  {entry.stage}
-                </span>
-                <span className="text-slate-300">{entry.message}</span>
-              </div>
-            ))
-          )}
+                {label}
+              </button>
+            ))}
           </div>
-        </div>
-      )}
 
-      {tab === 'queue' && (
-        <div className="space-y-2.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-300 font-medium">IndexedDB Offline Sync Queue</span>
-            <button
-              type="button"
-              onClick={onFlushQueue}
-              disabled={!isOnline || queuedJobs.length === 0}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 disabled:opacity-40"
-            >
-              <RefreshCw className="w-3 h-3" />
-              Sync Now
-            </button>
-          </div>
-          {queuedJobs.length === 0 ? (
-            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-slate-400">
-              No pending operations. Switch to <strong>Simulated Offline</strong> and run a flow to
-              queue a minimized cohort lookup in IndexedDB.
-            </div>
-          ) : (
-            <div className="space-y-1.5 max-h-56 overflow-y-auto">
-              {queuedJobs.map((job) => (
-                <div
-                  key={job.id}
-                  className="p-2.5 rounded-lg bg-slate-950 border border-amber-500/30 text-[11px] space-y-1"
-                >
-                  <div className="flex justify-between text-amber-300 font-medium">
-                    <span>Queued Cohort Sync</span>
-                    <span>{job.createdAt}</span>
-                  </div>
-                  <div className="font-mono text-slate-300 truncate">
-                    {JSON.stringify(job.wirePayload)}
-                  </div>
+          {tab === 'diff' && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <div className="font-mono text-[11px] text-clay">
+                  DataShadow Wire Payload ({metrics.minimizedBytes} B — Sent to /api/process)
                 </div>
-              ))}
+                <pre className="p-3 rounded-card bg-paper border border-hairline font-mono text-[11px] text-ink overflow-x-auto">
+                  {JSON.stringify(wireObject, null, 2)}
+                </pre>
+              </div>
+              <div className="space-y-1">
+                <div className="font-mono text-[11px] text-forest">
+                  Raw Local Profile ({metrics.rawBytes} B — Never Transmitted)
+                </div>
+                <pre className="p-3 rounded-card bg-paper border border-hairline font-mono text-[11px] text-muted overflow-x-auto max-h-44">
+                  {JSON.stringify(profile, null, 2)}
+                </pre>
+              </div>
             </div>
           )}
-        </div>
-      )}
 
-      {tab === 'security' && (
-        <div className="space-y-2.5 text-xs">
-          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-              Capability-Based Authorization (In-Memory)
-            </div>
-            <p className="text-[11px] text-slate-400">
-              Short-lived HMAC capability token (not user authentication). Kept in memory only—never{' '}
-              <code>localStorage</code>—with scopes <code>cohort:read</code> &amp;{' '}
-              <code>process:minimized</code>.
-            </p>
-            <div className="font-mono text-[11px] text-emerald-300 pt-1">
-              {maskedToken ?? 'Not requested yet (runs on first remote sync)'}
-            </div>
-          </div>
+          {tab === 'classifier' && (
+            <FieldClassificationTable classifications={classifications} />
+          )}
 
-          <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-slate-200 flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-sky-400" />
-              Zero-Trust Database Split &amp; Limits
+          {tab === 'audit' && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[11px] text-muted">
+                  Export Zero-PII Proof Receipt
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const receipt = buildPrivacyReceipt(
+                        metrics,
+                        minimizedPayload,
+                        policies,
+                        auditLog
+                      );
+                      downloadTextFile(
+                        'datashadow-privacy-receipt.json',
+                        JSON.stringify(receipt, null, 2),
+                        'application/json'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-card bg-paper hover:bg-peach text-[11px] text-ink border border-hairline"
+                  >
+                    <Download className="w-3 h-3" />
+                    JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const receipt = buildPrivacyReceipt(
+                        metrics,
+                        minimizedPayload,
+                        policies,
+                        auditLog
+                      );
+                      downloadTextFile(
+                        'datashadow-privacy-receipt.md',
+                        formatReceiptMarkdown(receipt),
+                        'text/markdown'
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-card bg-paper hover:bg-peach text-[11px] text-ink border border-hairline"
+                  >
+                    <Download className="w-3 h-3" />
+                    MD
+                  </button>
+                </div>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto space-y-1.5">
+                {auditLog.length === 0 ? (
+                  <div className="p-3 rounded-card bg-paper border border-hairline text-xs text-muted">
+                    Click <strong>Check my eligibility →</strong> to record live events.
+                  </div>
+                ) : (
+                  auditLog.map((entry, idx) => (
+                    <div
+                      key={`${entry.timestamp}-${idx}`}
+                      className="p-2 rounded-card bg-paper border border-hairline text-[11px] flex items-start gap-2"
+                    >
+                      <span className="font-mono text-muted shrink-0">{entry.timestamp}</span>
+                      <span className="font-mono px-1.5 py-0.2 rounded bg-surface border border-hairline text-ink shrink-0">
+                        {entry.stage}
+                      </span>
+                      <span className="text-ink">{entry.message}</span>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              <strong>Server:</strong> Read-only <code>cohortBenchmarks.json</code> (zero PII
-              tables), 16KB payload cap, best-effort per-instance rate limiting.{' '}
-              <strong>Client:</strong> IndexedDB stores cached cohort baselines, offline sync
-              queue, and local audit history.
-            </p>
-          </div>
+          )}
+
+          {tab === 'queue' && (
+            <div className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-ink">IndexedDB Offline Sync Queue</span>
+                <button
+                  type="button"
+                  onClick={onFlushQueue}
+                  disabled={!isOnline || queuedJobs.length === 0}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-card bg-paper text-ink border border-hairline disabled:opacity-40"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Sync Now
+                </button>
+              </div>
+              {queuedJobs.length === 0 ? (
+                <div className="p-3 rounded-card bg-paper border border-hairline text-muted">
+                  No pending operations. Switch to <strong>Offline</strong> and check eligibility to
+                  queue a minimized lookup in IndexedDB.
+                </div>
+              ) : (
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {queuedJobs.map((job) => (
+                    <div
+                      key={job.id}
+                      className="p-2.5 rounded-card bg-paper border border-hairline text-[11px] space-y-1"
+                    >
+                      <div className="flex justify-between font-mono text-ink">
+                        <span>Queued Cohort Sync</span>
+                        <span className="text-muted">{job.createdAt}</span>
+                      </div>
+                      <div className="font-mono text-muted truncate">
+                        {JSON.stringify(job.wirePayload)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'security' && (
+            <div className="space-y-2.5 text-xs">
+              <div className="p-3 rounded-card bg-paper border border-hairline space-y-1">
+                <div className="font-semibold text-ink">
+                  Capability-Based Authorization (In-Memory)
+                </div>
+                <p className="text-[11px] text-muted">
+                  Short-lived HMAC capability token (not user authentication). Kept in memory only—
+                  never <code className="font-mono">localStorage</code>—with scopes{' '}
+                  <code className="font-mono">cohort:read</code> &amp;{' '}
+                  <code className="font-mono">process:minimized</code>.
+                </p>
+                <div className="font-mono text-[11px] text-forest pt-1">
+                  {maskedToken ?? 'Not requested yet (runs on first remote sync)'}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-card bg-paper border border-hairline space-y-1">
+                <div className="font-semibold text-ink">Zero-Trust Database Split &amp; Limits</div>
+                <p className="text-[11px] text-muted leading-relaxed">
+                  <strong>Server:</strong> Read-only{' '}
+                  <code className="font-mono">cohortBenchmarks.json</code> (zero PII tables), 16KB
+                  payload cap, best-effort per-instance rate limiting. <strong>Client:</strong>{' '}
+                  IndexedDB stores cached cohort baselines, offline sync queue, and local audit
+                  history.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -1,3 +1,37 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    background-color: #faf8f4;
+    color: #1f1d1a;
+    font-family: 'Instrument Sans', system-ui, sans-serif;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #1f6f54;
+    outline-offset: 2px;
+  }
+}
+
+@keyframes crossBoundary {
+  0% {
+    opacity: 0.35;
+    transform: translateX(-10px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.animate-boundary-cross {
+  animation: crossBoundary 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-boundary-cross {
+    animation: none;
+  }
+}
