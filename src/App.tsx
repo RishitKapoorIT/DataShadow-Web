@@ -13,7 +13,7 @@ import {
   saveCachedCohort,
   type QueuedCohortJob,
 } from './engine/offlineStore';
-import { DEMO_PRESETS, FALLBACK_COHORT_BASELINE } from './engine/presets';
+import { DEMO_PRESETS, EMPTY_PROFILE, FALLBACK_COHORT_BASELINE } from './engine/presets';
 import { reconstructOfferLocally } from './engine/reconstructor';
 import type {
   ApplicantProfile,
@@ -37,7 +37,7 @@ function nowTime(): string {
 }
 
 export default function App() {
-  const [profile, setProfile] = useState<ApplicantProfile>(DEMO_PRESETS[0].profile);
+  const [profile, setProfile] = useState<ApplicantProfile>(EMPTY_PROFILE);
   const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('balanced');
   const [networkState, setNetworkState] = useState<NetworkState>(
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
@@ -408,20 +408,39 @@ export default function App() {
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-serif text-xl font-medium text-ink">Your information</h2>
-            <div className="flex flex-wrap gap-1.5">
-              {DEMO_PRESETS.map((preset) => (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setProfile(DEMO_PRESETS[0].profile);
+                  setGateBlocked(false);
+                }}
+                className="text-xs px-3 py-1 rounded-card bg-ink hover:bg-ink/90 text-surface font-medium transition"
+              >
+                See Demo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProfile(DEMO_PRESETS[2].profile);
+                  setGateBlocked(false);
+                }}
+                className="text-[11px] px-2.5 py-1 rounded-card bg-surface hover:bg-peach border border-hairline text-muted hover:text-ink transition"
+              >
+                Rare Profile
+              </button>
+              {profile.fullName || profile.monthlyIncome > 0 ? (
                 <button
-                  key={preset.id}
                   type="button"
                   onClick={() => {
-                    setProfile(preset.profile);
+                    setProfile(EMPTY_PROFILE);
                     setGateBlocked(false);
                   }}
-                  className="text-[11px] px-2.5 py-1 rounded-card bg-surface hover:bg-peach border border-hairline text-ink transition"
+                  className="text-[11px] px-2 py-1 rounded-card text-muted hover:text-ink transition"
                 >
-                  {preset.label}
+                  Clear
                 </button>
-              ))}
+              ) : null}
             </div>
           </div>
 
@@ -457,48 +476,54 @@ export default function App() {
                 <span className="text-muted">Full name</span>
                 <input
                   value={profile.fullName}
+                  placeholder="e.g. Aarav Mehta"
                   onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink placeholder:text-muted/60"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-muted">Email address</span>
                 <input
                   value={profile.email}
+                  placeholder="e.g. name@example.com"
                   onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink placeholder:text-muted/60"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-muted">Phone number</span>
                 <input
                   value={profile.phone}
+                  placeholder="e.g. +91 9876543210"
                   onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink placeholder:text-muted/60"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-muted">PAN</span>
                 <input
                   value={profile.pan}
+                  placeholder="e.g. ABCDE1234F"
                   onChange={(e) => setProfile({ ...profile, pan: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono placeholder:text-muted/60"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-muted">Aadhaar-like ID</span>
                 <input
                   value={profile.aadhaarId}
+                  placeholder="12-digit synthetic ID"
                   onChange={(e) => setProfile({ ...profile, aadhaarId: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono placeholder:text-muted/60"
                 />
               </label>
               <label className="space-y-1">
                 <span className="text-muted">Card number</span>
                 <input
                   value={profile.cardNumber}
+                  placeholder="16-digit card number"
                   onChange={(e) => setProfile({ ...profile, cardNumber: e.target.value })}
-                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono placeholder:text-muted/60"
                 />
               </label>
             </div>
@@ -631,38 +656,55 @@ export default function App() {
 
           {/* Reconstructed Offer Card */}
           <div className="bg-surface border border-hairline rounded-card p-5 space-y-4">
-            <div className="flex items-baseline justify-between gap-3 flex-wrap">
-              <div>
+            {profile.monthlyIncome <= 0 ? (
+              <div className="space-y-2 py-2">
                 <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  {reconstructedOffer.eligible ? 'Estimated pre-qualification' : 'Eligibility note'}
+                  Ready when you are
                 </div>
-                <div className="font-serif text-3xl sm:text-4xl font-medium text-ink mt-1">
-                  ₹{reconstructedOffer.personalizedMaxLoan.toLocaleString('en-IN')}
-                </div>
+                <p className="text-sm text-ink leading-relaxed">
+                  Enter your details on the left or click <strong>See Demo</strong> to fill sample
+                  data and test how DataShadow keeps your identity local.
+                </p>
               </div>
-              <div className="text-right">
-                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-                  Estimated APR
+            ) : (
+              <>
+                <div className="flex items-baseline justify-between gap-3 flex-wrap">
+                  <div>
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                      {reconstructedOffer.eligible ? 'Estimated pre-qualification' : 'Eligibility note'}
+                    </div>
+                    <div className="font-serif text-3xl sm:text-4xl font-medium text-ink mt-1">
+                      ₹{reconstructedOffer.personalizedMaxLoan.toLocaleString('en-IN')}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                      Estimated APR
+                    </div>
+                    <div className="font-serif text-2xl font-medium text-ink mt-1">
+                      {reconstructedOffer.estimatedApr}%
+                    </div>
+                  </div>
                 </div>
-                <div className="font-serif text-2xl font-medium text-ink mt-1">
-                  {reconstructedOffer.estimatedApr}%
+
+                <p className="text-sm text-ink leading-relaxed">{reconstructedOffer.summary}</p>
+
+                <div className="pt-3 border-t border-hairline flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                  <span>
+                    Debt-to-income (how much of your income goes to loan payments):{' '}
+                    <strong className="text-ink">
+                      {Math.round(reconstructedOffer.exactDtiRatio * 100)}%
+                    </strong>
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    Source:{' '}
+                    {reconstructedOffer.cohortSource === 'REMOTE_SERVER'
+                      ? 'Server cohort'
+                      : 'Cached cohort'}
+                  </span>
                 </div>
-              </div>
-            </div>
-
-            <p className="text-sm text-ink leading-relaxed">{reconstructedOffer.summary}</p>
-
-            <div className="pt-3 border-t border-hairline flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-              <span>
-                Debt-to-income (how much of your income goes to loan payments):{' '}
-                <strong className="text-ink">
-                  {Math.round(reconstructedOffer.exactDtiRatio * 100)}%
-                </strong>
-              </span>
-              <span className="font-mono text-[11px]">
-                Source: {reconstructedOffer.cohortSource === 'REMOTE_SERVER' ? 'Server cohort' : 'Cached cohort'}
-              </span>
-            </div>
+              </>
+            )}
           </div>
 
           {/* Privacy Ledger + Collapsible Technical Proof */}
@@ -689,10 +731,24 @@ export default function App() {
       {/* Quiet Footer */}
       <footer className="border-t border-hairline bg-surface/60 px-4 sm:px-6 py-4">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
-          <span>
-            Built with React, TypeScript, Vite, Web Workers, IndexedDB, and Vercel · Synthetic
-            data only
-          </span>
+          <div className="flex items-center gap-4">
+            <a
+              href="https://github.com/RishitKapoorIT/DataShadow-Web"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-ink underline underline-offset-4 transition"
+            >
+              GitHub
+            </a>
+            <a
+              href="https://www.rishitkapoor.com/"
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-ink underline underline-offset-4 transition"
+            >
+              Portfolio
+            </a>
+          </div>
           <span className="font-mono text-[11px]">03SNH-WD-03 · DataShadow Web</span>
         </div>
       </footer>

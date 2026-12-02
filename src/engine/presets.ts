@@ -7,6 +7,21 @@ export interface DemoPreset {
   profile: ApplicantProfile;
 }
 
+export const EMPTY_PROFILE: ApplicantProfile = {
+  fullName: '',
+  email: '',
+  phone: '',
+  pan: '',
+  aadhaarId: '',
+  cardNumber: '',
+  age: 28,
+  cityTier: 'Tier-1',
+  monthlyIncome: 0,
+  existingEmi: 0,
+  requestedLoan: 0,
+  tenureMonths: 36,
+};
+
 /** Synthetic-only presets for instant demoing (zero real PII). */
 export const DEMO_PRESETS: DemoPreset[] = [
   {

@@ -72,13 +72,13 @@ export function BoundaryHero({
             Zero-Trust Personal Data Architecture · SNH &apos;26
           </p>
           <h2 className="font-serif text-3xl sm:text-4xl font-medium tracking-tight text-ink leading-[1.15]">
-            Your financial decision.
+            Check your eligibility.
             <br />
-            Your data stays yours.
+            Keep your identity private.
           </h2>
           <p className="text-sm sm:text-base text-muted leading-relaxed">
-            Sensitive identity and exact financial numbers stay on your device. Only broad,
-            non-identifying ranges cross the boundary.
+            Your personal details and exact income stay in your browser. Only anonymous ranges
+            reach the server.
           </p>
         </div>
 
