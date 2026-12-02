@@ -1,16 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  AlertTriangle,
-  CheckCircle2,
-  Cpu,
-  HelpCircle,
-  Shield,
-  Wifi,
-  WifiOff,
-} from 'lucide-react';
+import { ArrowRight, HelpCircle, Lock, Shield, WifiOff } from 'lucide-react';
+import { BoundaryHero } from './components/BoundaryHero';
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
-import { FieldClassificationTable } from './components/FieldClassificationTable';
 import { InspectorPanel } from './components/InspectorPanel';
 import {
   enqueueSyncJob,
@@ -34,7 +25,7 @@ import type {
 } from './engine/types';
 import { useDataShadowWorker } from './engine/useDataShadowWorker';
 
-type MobileTab = 'input' | 'decisions' | 'inspector';
+type MobileTab = 'input' | 'result';
 
 function maskToken(token: string): string {
   if (token.length <= 10) return 'cap_••••';
@@ -59,7 +50,11 @@ export default function App() {
     FALLBACK_COHORT_BASELINE
   );
   const [queuedJobs, setQueuedJobs] = useState<QueuedCohortJob[]>([]);
-  const [gateStatus, setGateStatus] = useState<string>('Ready — click Run Zero-Trust Flow');
+  const [gateStatus, setGateStatus] = useState<string>(
+    'Ready — click "Check my eligibility" to test the boundary.'
+  );
+  const [gateBlocked, setGateBlocked] = useState(false);
+  const [runCount, setRunCount] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
   const [maskedToken, setMaskedToken] = useState<string | null>(null);
@@ -127,7 +122,8 @@ export default function App() {
       }
       setQueuedJobs(await getPendingSyncJobs());
       if (syncedCount > 0) {
-        setGateStatus(`Reconnected — synced ${syncedCount} queued cohort operation(s)`);
+        setGateBlocked(false);
+        setGateStatus(`Reconnected — synced ${syncedCount} queued lookup(s) from IndexedDB.`);
         appendAudit([
           {
             stage: 'NETWORK',
@@ -172,11 +168,14 @@ export default function App() {
 
   async function runFlow() {
     setIsProcessing(true);
+    setGateBlocked(false);
+    setRunCount((c) => c + 1);
+
     const sensitiveCount = classifications.filter((c) => c.sensitivity === 'HIGH').length;
     const batch: Array<Omit<AuditEntry, 'timestamp'>> = [
       {
         stage: 'CLASSIFY',
-        message: `Scanned ${classifications.length} fields (${sensitiveCount} HIGH sensitivity) in ${
+        message: `Scanned ${classifications.length} fields (${sensitiveCount} sensitive) in ${
           usedWebWorker ? 'Web Worker' : 'local thread'
         }`,
       },
@@ -209,8 +208,8 @@ export default function App() {
         }
         const msg =
           privacyMode === 'max_privacy'
-            ? 'Max Privacy: 0 bytes transmitted — computed 100% locally'
-            : 'Offline Mode: using IndexedDB cohort cache & queued sync';
+            ? 'Maximum Privacy active: 0 bytes left your device.'
+            : 'Offline: calculated locally using your cached cohort baseline.';
         setGateStatus(msg);
         batch.push({ stage: 'POLICY', message: msg });
         batch.push({
@@ -218,6 +217,7 @@ export default function App() {
           message: 'Personalized offer assembled locally from cached cohort baseline',
         });
         appendAudit(batch);
+        setMobileTab('result');
         return;
       }
 
@@ -233,12 +233,13 @@ export default function App() {
           body: JSON.stringify(profile),
         });
         const data = (await res.json()) as { error?: string; violations?: string[] };
-        const msg = `Naive Mode blocked (${res.status}): ${
-          data.violations?.[0] || data.error || 'Rejected'
-        }`;
+        const reason = data.violations?.[0] || data.error || 'raw personal data detected';
+        const msg = `The server refused this request (HTTP ${res.status}): ${reason}.`;
+        setGateBlocked(true);
         setGateStatus(msg);
         batch.push({ stage: 'GATE', message: msg });
         appendAudit(batch);
+        setMobileTab('result');
         return;
       }
 
@@ -262,13 +263,14 @@ export default function App() {
       if (res.status === 401) {
         memoryTokenRef.current = null;
         setMaskedToken(null);
-        setGateStatus('Capability token expired — click Run again to refresh');
+        setGateStatus('Session token expired — click Check my eligibility again.');
         appendAudit(batch);
         return;
       }
 
       if (!res.ok) {
-        setGateStatus(`Server Gate returned ${res.status}`);
+        setGateBlocked(true);
+        setGateStatus(`Server Gate returned HTTP ${res.status}.`);
         batch.push({ stage: 'GATE', message: `Server Gate returned HTTP ${res.status}` });
         appendAudit(batch);
         return;
@@ -279,18 +281,19 @@ export default function App() {
       const localCacheCopy: CohortBenchmarkResponse = { ...cohort, source: 'LOCAL_CACHE' };
       setCachedCohort(localCacheCopy);
       void saveCachedCohort(localCacheCopy);
-      setGateStatus('200 OK — Minimized cohort benchmarks received & reconstructed locally');
+      setGateStatus('HTTP 200 — Server returned cohort benchmarks; offer rebuilt locally.');
       batch.push({
         stage: 'NETWORK',
-        message: `Sent 5 generalized fields (${metrics.minimizedBytes}B, 0 PII) → received cohort ${cohort.cohortId}`,
+        message: `Sent 5 generalized bands (${metrics.minimizedBytes}B, 0 raw PII) → cohort ${cohort.cohortId}`,
       });
       batch.push({
         stage: 'RECONSTRUCT',
         message: 'Joined server cohort rates with exact local finances in browser',
       });
       appendAudit(batch);
+      setMobileTab('result');
     } catch {
-      setGateStatus('Network unreachable — fell back to local cached cohort');
+      setGateStatus('Network unreachable — calculated locally using cached cohort baseline.');
       setServerCohort(null);
       batch.push({
         stage: 'NETWORK',
@@ -303,20 +306,20 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Top Bar */}
-      <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur px-4 py-3">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400">
-              <Shield className="w-5 h-5" />
+    <div className="min-h-screen bg-paper text-ink flex flex-col">
+      {/* Slim Header */}
+      <header className="border-b border-hairline bg-surface/90 backdrop-blur-sm sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-card bg-forest/10 border border-forest/25 flex items-center justify-center text-forest">
+              <Shield className="w-4 h-4" />
             </div>
             <div>
-              <h1 className="text-base sm:text-lg font-semibold tracking-tight">
-                DataShadow Web
-              </h1>
-              <p className="text-xs text-slate-400">
-                Zero-Trust Personal Data Architecture · SNH &apos;26 (03SNH-WD-03)
+              <span className="font-serif text-lg font-medium tracking-tight text-ink">
+                DataShadow
+              </span>
+              <p className="text-xs text-muted hidden sm:block">
+                Your browser decides what the server gets to know.
               </p>
             </div>
           </div>
@@ -324,356 +327,354 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setGuideOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+              onClick={() => setPrivacyMode((m) => (m === 'balanced' ? 'max_privacy' : 'balanced'))}
+              className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                privacyMode === 'max_privacy'
+                  ? 'border-forest bg-forest/10 text-forest'
+                  : 'border-hairline bg-paper text-ink hover:border-muted/50'
+              }`}
             >
-              <HelpCircle className="w-3.5 h-3.5 text-sky-400" />
-              How to Verify
+              {privacyMode === 'max_privacy' ? 'Max Privacy (0B)' : 'Balanced Mode'}
             </button>
 
             <button
               type="button"
               onClick={() => setNetworkState((n) => (n === 'online' ? 'offline' : 'online'))}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
-                networkState === 'online'
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
-                  : 'bg-amber-500/10 border-amber-500/30 text-amber-300'
+              className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                networkState === 'offline'
+                  ? 'border-ink bg-ink text-surface'
+                  : 'border-hairline bg-paper text-ink hover:border-muted/50'
               }`}
             >
-              {networkState === 'online' ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {networkState === 'online' ? 'Online' : 'Simulated Offline'}
+              {networkState === 'offline' ? 'Offline' : 'Online'}
             </button>
 
             <button
               type="button"
-              onClick={runFlow}
-              disabled={isProcessing}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition disabled:opacity-50"
+              onClick={() => setGuideOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-card text-xs font-medium border border-hairline bg-surface hover:bg-paper text-ink transition"
             >
-              <Activity className="w-3.5 h-3.5" />
-              {isProcessing ? 'Running...' : 'Run Zero-Trust Flow'}
+              <HelpCircle className="w-3.5 h-3.5 text-forest" />
+              How to verify
             </button>
           </div>
         </div>
       </header>
 
-      {/* Plain-English 4-Step Guided Strip */}
-      <div className="border-b border-slate-800/80 bg-slate-900/40 px-4 py-2">
-        <div className="max-w-7xl mx-auto grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] text-slate-300">
-          <div>
-            <span className="font-semibold text-emerald-400">1. Local Scan:</span> Private IDs stay
-            on your device
-          </div>
-          <div>
-            <span className="font-semibold text-sky-400">2. Minimize:</span> Only broad ranges leave
-          </div>
-          <div>
-            <span className="font-semibold text-indigo-400">3. Cohort Lookup:</span> Server checks
-            group rates (422 blocks PII)
-          </div>
-          <div>
-            <span className="font-semibold text-amber-400">4. Reconstruct:</span> Personal offer
-            built locally
-          </div>
-        </div>
+      {/* Hero + Signature Boundary Visual + 5-Dot Pipeline */}
+      <BoundaryHero
+        minimizedPayload={minimizedPayload}
+        privacyMode={privacyMode}
+        networkState={networkState}
+        naiveMode={naiveMode}
+        gateBlocked={gateBlocked}
+        runCount={runCount}
+        policies={policies}
+      />
+
+      {/* Mobile View Switcher */}
+      <div className="md:hidden border-b border-hairline bg-surface px-4 py-2 flex gap-2">
+        <button
+          type="button"
+          onClick={() => setMobileTab('input')}
+          className={`flex-1 py-2 rounded-card text-xs font-medium border transition ${
+            mobileTab === 'input'
+              ? 'bg-ink text-surface border-ink'
+              : 'bg-paper text-muted border-hairline'
+          }`}
+        >
+          Your information
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileTab('result')}
+          className={`flex-1 py-2 rounded-card text-xs font-medium border transition ${
+            mobileTab === 'result'
+              ? 'bg-ink text-surface border-ink'
+              : 'bg-paper text-muted border-hairline'
+          }`}
+        >
+          Offer &amp; Proof ({metrics.byteReductionPct}% saved)
+        </button>
       </div>
 
-      {/* Mobile Tab Switcher */}
-      <div className="md:hidden border-b border-slate-800 bg-slate-900/50 px-3 py-2 flex gap-2">
-        {(['input', 'decisions', 'inspector'] as const).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setMobileTab(tab)}
-            className={`flex-1 py-2 px-2 rounded-md text-xs font-medium capitalize transition ${
-              mobileTab === tab
-                ? 'bg-emerald-500 text-slate-950'
-                : 'bg-slate-800/80 text-slate-300'
-            }`}
-          >
-            {tab === 'input' ? 'Input' : tab === 'decisions' ? 'Decisions & Offer' : 'Inspector'}
-          </button>
-        ))}
-      </div>
-
-      {/* Main Responsive Split-Pane Workspace */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-4 lg:p-6 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-4 items-start">
-        {/* LEFT PANEL: Input & Controls */}
+      {/* Main Two-Column Workspace */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+        {/* LEFT COLUMN: Humane Applicant Form */}
         <section
-          className={`xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4 ${
+          className={`md:col-span-6 space-y-5 ${
             mobileTab === 'input' ? 'block' : 'hidden md:block'
           }`}
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-200">1. Applicant Profile (Local)</h2>
-            <span className="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300">
-              Synthetic Data
-            </span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {DEMO_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => setProfile(preset.profile)}
-                className="text-xs px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
-              >
-                {preset.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setPrivacyMode('balanced')}
-              className={`p-2 rounded-lg border text-left text-xs transition ${
-                privacyMode === 'balanced'
-                  ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200'
-                  : 'border-slate-800 bg-slate-950/50 text-slate-400'
-              }`}
-            >
-              <div className="font-semibold">Balanced Mode</div>
-              <div className="text-[11px] opacity-80">Minimized cohort sync</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrivacyMode('max_privacy')}
-              className={`p-2 rounded-lg border text-left text-xs transition ${
-                privacyMode === 'max_privacy'
-                  ? 'border-emerald-500/60 bg-emerald-500/10 text-emerald-200'
-                  : 'border-slate-800 bg-slate-950/50 text-slate-400'
-              }`}
-            >
-              <div className="font-semibold">Max Privacy</div>
-              <div className="text-[11px] opacity-80">0 bytes leave browser</div>
-            </button>
-          </div>
-
-          <label className="flex items-center justify-between p-2.5 rounded-lg border border-slate-800 bg-slate-950/60 text-xs cursor-pointer">
-            <span className="text-slate-300">
-              Naive Mode <span className="text-slate-500">(Demo: test 422 Gate)</span>
-            </span>
-            <input
-              type="checkbox"
-              checked={naiveMode}
-              onChange={(e) => setNaiveMode(e.target.checked)}
-              className="accent-rose-500"
-            />
-          </label>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <label className="space-y-1">
-              <span className="text-slate-400">Full Name (PII)</span>
-              <input
-                value={profile.fullName}
-                onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Email (Regex PII)</span>
-              <input
-                value={profile.email}
-                onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Phone (Regex PII)</span>
-              <input
-                value={profile.phone}
-                onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">PAN (Regex PII)</span>
-              <input
-                value={profile.pan}
-                onChange={(e) => setProfile({ ...profile, pan: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Aadhaar-like ID (Verhoeff)</span>
-              <input
-                value={profile.aadhaarId}
-                onChange={(e) => setProfile({ ...profile, aadhaarId: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Card Number (Luhn)</span>
-              <input
-                value={profile.cardNumber}
-                onChange={(e) => setProfile({ ...profile, cardNumber: e.target.value })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Monthly Income (₹)</span>
-              <input
-                type="number"
-                value={profile.monthlyIncome}
-                onChange={(e) =>
-                  setProfile({ ...profile, monthlyIncome: Number(e.target.value) || 0 })
-                }
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Existing EMI (₹)</span>
-              <input
-                type="number"
-                value={profile.existingEmi}
-                onChange={(e) =>
-                  setProfile({ ...profile, existingEmi: Number(e.target.value) || 0 })
-                }
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Age</span>
-              <input
-                type="number"
-                value={profile.age}
-                onChange={(e) => setProfile({ ...profile, age: Number(e.target.value) || 18 })}
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">City Tier</span>
-              <select
-                value={profile.cityTier}
-                onChange={(e) =>
-                  setProfile({ ...profile, cityTier: e.target.value as CityTier })
-                }
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              >
-                <option value="Tier-1">Tier-1</option>
-                <option value="Tier-2">Tier-2</option>
-                <option value="Tier-3">Tier-3</option>
-              </select>
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Requested Loan (₹)</span>
-              <input
-                type="number"
-                value={profile.requestedLoan}
-                onChange={(e) =>
-                  setProfile({ ...profile, requestedLoan: Number(e.target.value) || 0 })
-                }
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="text-slate-400">Tenure (Months)</span>
-              <input
-                type="number"
-                value={profile.tenureMonths}
-                onChange={(e) =>
-                  setProfile({ ...profile, tenureMonths: Number(e.target.value) || 12 })
-                }
-                className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-800 text-slate-100"
-              />
-            </label>
-          </div>
-        </section>
-
-        {/* CENTER PANEL: Classifier, Policy Decisions & Reconstructed Offer */}
-        <section
-          className={`xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-4 ${
-            mobileTab === 'decisions' ? 'block' : 'hidden md:block'
-          }`}
-        >
-          <h2 className="text-sm font-semibold text-slate-200 flex items-center gap-2">
-            <Cpu className="w-4 h-4 text-emerald-400" />
-            2. Classify, Route &amp; Reconstruct
-          </h2>
-
-          {/* Reconstructed Offer Card */}
-          <div className="p-3.5 rounded-lg border border-emerald-500/30 bg-emerald-950/20 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
-                {reconstructedOffer.eligible ? (
-                  <CheckCircle2 className="w-4 h-4" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-amber-400" />
-                )}
-                Reconstructed Locally
-              </span>
-              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300">
-                Cohort: {reconstructedOffer.cohortSource}
-              </span>
-            </div>
-            <p className="text-xs text-slate-200 leading-relaxed">{reconstructedOffer.summary}</p>
-            <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-              <div className="p-2 rounded bg-slate-950/70">
-                <div className="text-[10px] text-slate-400">Max Loan</div>
-                <div className="text-xs font-semibold">
-                  ₹{reconstructedOffer.personalizedMaxLoan.toLocaleString('en-IN')}
-                </div>
-              </div>
-              <div className="p-2 rounded bg-slate-950/70">
-                <div className="text-[10px] text-slate-400">Est. APR</div>
-                <div className="text-xs font-semibold">{reconstructedOffer.estimatedApr}%</div>
-              </div>
-              <div className="p-2 rounded bg-slate-950/70">
-                <div className="text-[10px] text-slate-400">Exact DTI</div>
-                <div className="text-xs font-semibold">
-                  {Math.round(reconstructedOffer.exactDtiRatio * 100)}%
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <FieldClassificationTable classifications={classifications} />
-
-          {/* Operation Policy Decisions */}
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-300">Computation Routing</div>
-            <div className="space-y-1.5">
-              {policies.map((p) => (
-                <div
-                  key={p.operation}
-                  className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800/80 flex items-start justify-between gap-2 text-xs"
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-serif text-xl font-medium text-ink">Your information</h2>
+            <div className="flex flex-wrap gap-1.5">
+              {DEMO_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => {
+                    setProfile(preset.profile);
+                    setGateBlocked(false);
+                  }}
+                  className="text-[11px] px-2.5 py-1 rounded-card bg-surface hover:bg-peach border border-hairline text-ink transition"
                 >
-                  <div>
-                    <div className="font-medium text-slate-200">{p.label}</div>
-                    <div className="text-[11px] text-slate-400">{p.reason}</div>
-                  </div>
-                  <span
-                    className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-semibold ${
-                      p.execution === 'LOCAL'
-                        ? 'bg-emerald-500/15 text-emerald-300'
-                        : p.execution === 'REMOTE'
-                        ? 'bg-sky-500/15 text-sky-300'
-                        : 'bg-amber-500/15 text-amber-300'
-                    }`}
-                  >
-                    {p.execution}
-                  </span>
-                </div>
+                  {preset.label}
+                </button>
               ))}
             </div>
           </div>
+
+          {networkState === 'offline' && (
+            <div className="p-3.5 rounded-card bg-surface border border-hairline flex items-start gap-2.5 text-xs">
+              <WifiOff className="w-4 h-4 text-ink shrink-0 mt-0.5" />
+              <div>
+                <div className="font-semibold text-ink">
+                  You&apos;re offline — your calculation can still run locally.
+                </div>
+                <p className="text-muted mt-0.5">
+                  No server request is made. DataShadow uses your cached cohort baseline and queues
+                  any sync for when you reconnect.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Group 1: Identity & IDs */}
+          <div className="bg-surface border border-hairline rounded-card p-4 sm:p-5 space-y-3">
+            <div className="flex items-start justify-between gap-2 border-b border-hairline pb-2.5">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Identity &amp; IDs</h3>
+                <p className="text-xs text-muted">
+                  Name, email, phone, PAN, Aadhaar, and card never leave this device.
+                </p>
+              </div>
+              <Lock className="w-4 h-4 text-forest shrink-0 mt-0.5" />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-muted">Full name</span>
+                <input
+                  value={profile.fullName}
+                  onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Email address</span>
+                <input
+                  value={profile.email}
+                  onChange={(e) => setProfile({ ...profile, email: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Phone number</span>
+                <input
+                  value={profile.phone}
+                  onChange={(e) => setProfile({ ...profile, phone: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">PAN</span>
+                <input
+                  value={profile.pan}
+                  onChange={(e) => setProfile({ ...profile, pan: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Aadhaar-like ID</span>
+                <input
+                  value={profile.aadhaarId}
+                  onChange={(e) => setProfile({ ...profile, aadhaarId: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Card number</span>
+                <input
+                  value={profile.cardNumber}
+                  onChange={(e) => setProfile({ ...profile, cardNumber: e.target.value })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink font-mono"
+                />
+              </label>
+            </div>
+          </div>
+
+          {/* Group 2: Financial & Demographic */}
+          <div className="bg-surface border border-hairline rounded-card p-4 sm:p-5 space-y-3">
+            <div className="border-b border-hairline pb-2.5">
+              <h3 className="text-sm font-semibold text-ink">Financial &amp; demographic</h3>
+              <p className="text-xs text-muted">
+                Exact figures are calculated locally; only broad ranges leave.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-muted">Monthly income (₹)</span>
+                <input
+                  type="number"
+                  value={profile.monthlyIncome}
+                  onChange={(e) =>
+                    setProfile({ ...profile, monthlyIncome: Number(e.target.value) || 0 })
+                  }
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Existing monthly EMIs (₹)</span>
+                <input
+                  type="number"
+                  value={profile.existingEmi}
+                  onChange={(e) =>
+                    setProfile({ ...profile, existingEmi: Number(e.target.value) || 0 })
+                  }
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Requested loan (₹)</span>
+                <input
+                  type="number"
+                  value={profile.requestedLoan}
+                  onChange={(e) =>
+                    setProfile({ ...profile, requestedLoan: Number(e.target.value) || 0 })
+                  }
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Tenure (months)</span>
+                <input
+                  type="number"
+                  value={profile.tenureMonths}
+                  onChange={(e) =>
+                    setProfile({ ...profile, tenureMonths: Number(e.target.value) || 12 })
+                  }
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">Age</span>
+                <input
+                  type="number"
+                  value={profile.age}
+                  onChange={(e) => setProfile({ ...profile, age: Number(e.target.value) || 18 })}
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-muted">City tier</span>
+                <select
+                  value={profile.cityTier}
+                  onChange={(e) =>
+                    setProfile({ ...profile, cityTier: e.target.value as CityTier })
+                  }
+                  className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
+                >
+                  <option value="Tier-1">Tier-1</option>
+                  <option value="Tier-2">Tier-2</option>
+                  <option value="Tier-3">Tier-3</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          {/* Demo Comparison Toggle + Primary CTA */}
+          <div className="space-y-3">
+            <label className="flex items-center justify-between p-3 rounded-card border border-hairline bg-surface text-xs cursor-pointer">
+              <div>
+                <div className="font-medium text-ink">Show what a typical site would send</div>
+                <div className="text-[11px] text-muted">
+                  Demo-only: sends raw profile to verify our 422 Server Gate rejects it
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={naiveMode}
+                onChange={(e) => {
+                  setNaiveMode(e.target.checked);
+                  setGateBlocked(false);
+                }}
+                className="accent-crimson w-4 h-4"
+              />
+            </label>
+
+            <button
+              type="button"
+              onClick={runFlow}
+              disabled={isProcessing}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-card text-sm font-semibold bg-ink hover:bg-ink/90 text-surface transition disabled:opacity-50"
+            >
+              {isProcessing ? 'Checking privately…' : 'Check my eligibility'}
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </section>
 
-        {/* RIGHT PANEL: Zero-Trust Inspector */}
+        {/* RIGHT COLUMN: Reconstructed Offer + Privacy Ledger */}
         <section
-          className={`md:col-span-2 xl:col-span-4 bg-slate-900/80 border border-slate-800 rounded-xl p-4 ${
-            mobileTab === 'inspector' ? 'block' : 'hidden md:block'
+          className={`md:col-span-6 space-y-5 ${
+            mobileTab === 'result' ? 'block' : 'hidden md:block'
           }`}
         >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-serif text-xl font-medium text-ink">Your estimate</h2>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-forest/10 text-forest border border-forest/25">
+              Rebuilt on your device
+            </span>
+          </div>
+
+          {/* Reconstructed Offer Card */}
+          <div className="bg-surface border border-hairline rounded-card p-5 space-y-4">
+            <div className="flex items-baseline justify-between gap-3 flex-wrap">
+              <div>
+                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                  {reconstructedOffer.eligible ? 'Estimated pre-qualification' : 'Eligibility note'}
+                </div>
+                <div className="font-serif text-3xl sm:text-4xl font-medium text-ink mt-1">
+                  ₹{reconstructedOffer.personalizedMaxLoan.toLocaleString('en-IN')}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                  Estimated APR
+                </div>
+                <div className="font-serif text-2xl font-medium text-ink mt-1">
+                  {reconstructedOffer.estimatedApr}%
+                </div>
+              </div>
+            </div>
+
+            <p className="text-sm text-ink leading-relaxed">{reconstructedOffer.summary}</p>
+
+            <div className="pt-3 border-t border-hairline flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+              <span>
+                Debt-to-income (how much of your income goes to loan payments):{' '}
+                <strong className="text-ink">
+                  {Math.round(reconstructedOffer.exactDtiRatio * 100)}%
+                </strong>
+              </span>
+              <span className="font-mono text-[11px]">
+                Source: {reconstructedOffer.cohortSource === 'REMOTE_SERVER' ? 'Server cohort' : 'Cached cohort'}
+              </span>
+            </div>
+          </div>
+
+          {/* Privacy Ledger + Collapsible Technical Proof */}
           <InspectorPanel
             profile={profile}
             minimizedPayload={minimizedPayload}
             metrics={metrics}
+            classifications={classifications}
             policies={policies}
             willTransmitRemote={willTransmitRemote}
             gateStatus={gateStatus}
+            gateBlocked={gateBlocked}
             auditLog={auditLog}
             queuedJobs={queuedJobs}
             onFlushQueue={() => void flushOfflineQueue()}
@@ -684,6 +685,17 @@ export default function App() {
           />
         </section>
       </main>
+
+      {/* Quiet Footer */}
+      <footer className="border-t border-hairline bg-surface/60 px-4 sm:px-6 py-4">
+        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+          <span>
+            Built with React, TypeScript, Vite, Web Workers, IndexedDB, and Vercel · Synthetic
+            data only
+          </span>
+          <span className="font-mono text-[11px]">03SNH-WD-03 · DataShadow Web</span>
+        </div>
+      </footer>
 
       <DevToolsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </div>

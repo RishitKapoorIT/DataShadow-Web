@@ -10,23 +10,23 @@ export function DevToolsGuideModal({ open, onClose }: DevToolsGuideModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-ink/40 backdrop-blur-[2px] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="guide-modal-title"
     >
-      <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5 shadow-2xl">
+      <div className="bg-surface border border-hairline rounded-card max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="p-2 rounded-lg bg-emerald-500/15 text-emerald-400">
+            <div className="p-2 rounded-card bg-forest/10 text-forest">
               <HelpCircle className="w-5 h-5" />
             </div>
             <div>
-              <h2 id="guide-modal-title" className="text-base sm:text-lg font-semibold text-slate-100">
-                How DataShadow Works (Plain-English Guide)
+              <h2 id="guide-modal-title" className="font-serif text-xl font-medium text-ink">
+                How DataShadow Works &amp; How to Verify
               </h2>
-              <p className="text-xs text-slate-400">
-                No jargon — how we prove your private data never leaves your device
+              <p className="text-xs text-muted">
+                Plain-English guide to verifying zero raw personal data leaves your browser
               </p>
             </div>
           </div>
@@ -34,72 +34,74 @@ export function DevToolsGuideModal({ open, onClose }: DevToolsGuideModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close guide"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+            className="p-1.5 rounded-card text-muted hover:text-ink hover:bg-paper"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* 4-Step Non-Techie Explanation */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-emerald-300">1. Locked on Your Device</div>
-            <p className="text-slate-300 leading-relaxed">
-              Your browser scans for private info (Name, PAN, Aadhaar, Card, exact salary) using a
-              background Web Worker and locks it locally.
+          <div className="p-3.5 rounded-card bg-paper border border-hairline space-y-1">
+            <div className="font-semibold text-forest">1. Scanned on your device</div>
+            <p className="text-muted leading-relaxed">
+              A background Web Worker detects your name, PAN, Aadhaar, card number, and exact
+              salary and locks them on your device.
             </p>
           </div>
-          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-sky-300">2. Only Broad Ranges Leave</div>
-            <p className="text-slate-300 leading-relaxed">
-              Instead of sending &ldquo;₹95,000/mo&rdquo;, your browser sends &ldquo;80k–150k&rdquo;.
-              Rare age + income combos are automatically widened (K-Anonymity).
+          <div className="p-3.5 rounded-card bg-paper border border-hairline space-y-1">
+            <div className="font-semibold text-clay">2. Only broad ranges leave</div>
+            <p className="text-muted leading-relaxed">
+              Instead of sending exact figures, your browser sends 5 broad bands. Rare combinations
+              are widened automatically.
             </p>
           </div>
-          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-indigo-300">3. Server Checks Group Averages</div>
-            <p className="text-slate-300 leading-relaxed">
-              The server only holds a read-only loan cohort dataset (zero user tables). If raw PII
-              ever arrives, the server blocks it with HTTP 422.
+          <div className="p-3.5 rounded-card bg-paper border border-hairline space-y-1">
+            <div className="font-semibold text-ink">3. Server checks group averages</div>
+            <p className="text-muted leading-relaxed">
+              The server holds only a read-only cohort dataset (zero user tables) and rejects any
+              raw personal data with HTTP 422.
             </p>
           </div>
-          <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
-            <div className="font-semibold text-amber-300">4. Built Locally for You</div>
-            <p className="text-slate-300 leading-relaxed">
-              Your browser combines the server&apos;s group rate with your exact local salary to
-              calculate your personal loan offer—without the server knowing who you are.
+          <div className="p-3.5 rounded-card bg-paper border border-hairline space-y-1">
+            <div className="font-semibold text-forest">4. Rebuilt locally for you</div>
+            <p className="text-muted leading-relaxed">
+              Your browser combines the group rate with your exact local salary to show your
+              personal offer.
             </p>
           </div>
         </div>
 
-        {/* 10-Second DevTools Proof */}
-        <div className="p-4 rounded-xl bg-emerald-950/25 border border-emerald-500/30 space-y-2.5">
-          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
+        <div className="p-4 rounded-card bg-forest/[0.04] border border-forest/25 space-y-2.5">
+          <div className="flex items-center gap-2 text-xs font-semibold text-forest">
             <Eye className="w-4 h-4" />
-            How to Verify Yourself in Browser DevTools (10 Seconds)
+            Verify Yourself in Browser DevTools (10 Seconds)
           </div>
-          <ol className="text-xs text-slate-200 space-y-1.5 list-decimal list-inside">
+          <ol className="text-xs text-ink space-y-1.5 list-decimal list-inside">
             <li>
-              Press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700">F12</kbd>{' '}
-              (or right-click → Inspect) and open the <strong>Network</strong> tab.
+              Press{' '}
+              <kbd className="font-mono px-1.5 py-0.5 rounded bg-surface border border-hairline">
+                F12
+              </kbd>{' '}
+              and open the <strong>Network</strong> tab.
             </li>
             <li>
-              Filter by <strong>Fetch/XHR</strong>, then click <strong>Run Zero-Trust Flow</strong>.
+              Filter by <strong>Fetch/XHR</strong>, then click{' '}
+              <strong>Check my eligibility →</strong>.
             </li>
             <li>
-              Click the <code className="text-emerald-300">process</code> request and open its{' '}
+              Click the <code className="font-mono text-clay">process</code> request and open its{' '}
               <strong>Payload</strong> tab.
             </li>
             <li>
-              Confirm only 5 broad ranges appear—your Name, PAN, Aadhaar, Card, and exact salary are
-              not in the request.
+              Confirm only 5 broad bands appear—never your name, PAN, Aadhaar, card, or exact
+              income.
             </li>
           </ol>
-          <div className="pt-1 flex items-center gap-2 text-[11px] text-emerald-200/90">
+          <div className="pt-1 flex items-center gap-2 text-[11px] text-forest">
             <ShieldCheck className="w-4 h-4 shrink-0" />
             <span>
-              Want negative proof? Turn on <strong>Naive Mode</strong> and run again—the server
-              returns <strong>422 Rejected</strong>.
+              Want negative proof? Turn on <strong>Show what a typical site would send</strong> and
+              run again—the server returns <strong>422 Rejected</strong>.
             </span>
           </div>
         </div>
@@ -108,10 +110,10 @@ export function DevToolsGuideModal({ open, onClose }: DevToolsGuideModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 transition"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-card text-xs font-semibold bg-ink hover:bg-ink/90 text-surface transition"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
-            Got It
+            Got it
           </button>
         </div>
       </div>
