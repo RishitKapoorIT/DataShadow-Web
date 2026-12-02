@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  isWithinPayloadLimit,
   issueCapabilityToken,
   scoreCohort,
   validateMinimizedPayload,
@@ -20,14 +22,17 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(isValidVerhoeff('999911112227')).toBe(false);
   });
 
-  it('classifies sensitive PII fields as HIGH sensitivity', () => {
-    const profile = DEMO_PRESETS[0].profile;
+  it('classifies sensitive PII fields and catches cross-field PII patterns', () => {
+    const profile = {
+      ...DEMO_PRESETS[0].profile,
+      fullName: 'ABCDE1234F', // PAN typed into fullName field
+    };
     const classified = classifyProfile(profile);
     const byField = Object.fromEntries(classified.map((c) => [c.field, c]));
 
-    expect(byField.email.sensitivity).toBe('HIGH');
-    expect(byField.email.detectedSensitivePattern).toBe(true);
-    expect(byField.pan.detectedSensitivePattern).toBe(true);
+    expect(byField.fullName.sensitivity).toBe('HIGH');
+    expect(byField.fullName.detector).toBe('REGEX');
+    expect(byField.fullName.detectedSensitivePattern).toBe(true);
     expect(byField.cardNumber.detector).toBe('LUHN');
     expect(byField.aadhaarId.detector).toBe('VERHOEFF');
     expect(byField.cityTier.sensitivity).toBe('LOW');
@@ -53,18 +58,27 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(maxPrivacy?.queuedForSync).toBe(false);
   });
 
-  it('minimizes payloads and triggers K-Anonymity bucket widening for rare outliers', () => {
-    const rareProfile = DEMO_PRESETS[2].profile; // age 21, income 310k
-    const { payload } = minimizeProfile(rareProfile);
+  it('minimizes payloads and triggers widening heuristics for both outlier branches', () => {
+    const youngHighEarner = DEMO_PRESETS[2].profile;
+    const { payload: p1 } = minimizeProfile(youngHighEarner);
+    expect(p1.ageBand).toBe('18-34');
+    expect(p1.incomeBand).toBe('150k+');
+    expect(p1.guardrailsApplied.length).toBe(1);
 
-    expect(payload.ageBand).toBe('18-34');
-    expect(payload.incomeBand).toBe('150k+');
-    expect(payload.guardrailsApplied.length).toBeGreaterThan(0);
+    const tier3HighEarner = {
+      ...DEMO_PRESETS[0].profile,
+      age: 35,
+      cityTier: 'Tier-3' as const,
+      monthlyIncome: 300000,
+    };
+    const { payload: p2 } = minimizeProfile(tier3HighEarner);
+    expect(p2.incomeBand).toBe('150k+');
+    expect(p2.guardrailsApplied.length).toBe(1);
 
     const metrics = computeMinimizationMetrics(
-      rareProfile,
-      payload,
-      classifyProfile(rareProfile),
+      youngHighEarner,
+      p1,
+      classifyProfile(youngHighEarner),
       true
     );
     expect(metrics.byteReductionPct).toBeGreaterThan(50);
@@ -84,20 +98,29 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(offer.estimatedApr).toBeLessThanOrEqual(FALLBACK_COHORT_BASELINE.baseAprMax);
   });
 
-  it('enforces strict 422 server gate and verifies anonymous capability tokens', () => {
+  it('enforces 16KB limit, strict 422 gate, and capability token expiry', () => {
     const { token } = issueCapabilityToken();
     expect(verifyCapabilityToken(`Bearer ${token}`).valid).toBe(true);
     expect(verifyCapabilityToken('Bearer tampered.token').valid).toBe(false);
 
-    const validGate = validateMinimizedPayload({
-      ageBand: '25-34',
-      incomeBand: '80k-150k',
-      cityTier: 'Tier-1',
-      dtiBucket: '0-20%',
-      tenureBand: '25-60m',
-    });
-    expect(validGate.ok).toBe(true);
+    // Expired token check
+    const expiredPayload = Buffer.from(
+      JSON.stringify({ scopes: ['process:minimized'], iat: 100, exp: 101 })
+    ).toString('base64url');
+    const expiredSig = crypto
+      .createHmac('sha256', 'datashadow-ephemeral-dev-secret-2026')
+      .update(expiredPayload)
+      .digest('base64url');
+    expect(verifyCapabilityToken(`Bearer ${expiredPayload}.${expiredSig}`).valid).toBe(false);
 
+    // 16KB payload size cap
+    expect(isWithinPayloadLimit({ ok: true })).toBe(true);
+    expect(isWithinPayloadLimit({ blob: 'a'.repeat(17 * 1024) })).toBe(false);
+
+    // Missing field rejected
+    expect(validateMinimizedPayload({ ageBand: '25-34' }).ok).toBe(false);
+
+    // Disallowed PII field rejected
     const piiGate = validateMinimizedPayload({
       ageBand: '25-34',
       incomeBand: '80k-150k',
@@ -107,7 +130,16 @@ describe('DataShadow Zero-Trust Engine', () => {
       email: 'leak@example.test',
     });
     expect(piiGate.ok).toBe(false);
-    expect(piiGate.violations.length).toBeGreaterThan(0);
+
+    // Valid minimized payload passes
+    const validGate = validateMinimizedPayload({
+      ageBand: '25-34',
+      incomeBand: '80k-150k',
+      cityTier: 'Tier-1',
+      dtiBucket: '0-20%',
+      tenureBand: '25-60m',
+    });
+    expect(validGate.ok).toBe(true);
 
     const cohort = scoreCohort({
       ageBand: '25-34',

@@ -5,7 +5,19 @@ const cohortBenchmarks = JSON.parse(
   fs.readFileSync(new URL('./cohortBenchmarks.json', import.meta.url), 'utf8')
 ) as typeof import('./cohortBenchmarks.json');
 
-const TOKEN_SECRET = process.env.DATASHADOW_TOKEN_SECRET || 'datashadow-ephemeral-dev-secret-2026';
+const DEV_FALLBACK_SECRET = 'datashadow-ephemeral-dev-secret-2026';
+
+export const MAX_PAYLOAD_BYTES = 16 * 1024; // 16 KB hard request cap
+
+function getTokenSecret(): string {
+  if (process.env.DATASHADOW_TOKEN_SECRET) {
+    return process.env.DATASHADOW_TOKEN_SECRET;
+  }
+  if (process.env.VERCEL_ENV === 'production') {
+    throw new Error('DATASHADOW_TOKEN_SECRET must be configured in production');
+  }
+  return DEV_FALLBACK_SECRET;
+}
 
 const ALLOWED_ORIGINS = new Set([
   'https://datashadow-web.vercel.app',
@@ -38,7 +50,7 @@ export function applySecurityAndRateLimit(req: ApiRequestLike, res: ApiResponseL
 
   const rawOrigin = req.headers?.origin;
   const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
-  if (origin && (ALLOWED_ORIGINS.has(origin) || origin.endsWith('.vercel.app'))) {
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   } else {
@@ -93,7 +105,7 @@ export function issueCapabilityToken(): { token: string; expiresInSeconds: numbe
     exp: now + expiresInSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', TOKEN_SECRET).update(encoded).digest('base64url');
+  const sig = crypto.createHmac('sha256', getTokenSecret()).update(encoded).digest('base64url');
   return { token: `${encoded}.${sig}`, expiresInSeconds, scopes };
 }
 
@@ -107,7 +119,7 @@ export function verifyCapabilityToken(authHeader?: string): { valid: boolean; re
     return { valid: false, reason: 'Malformed capability token' };
   }
 
-  const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(encoded).digest('base64url');
+  const expectedSig = crypto.createHmac('sha256', getTokenSecret()).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig);
   const expectedBuf = Buffer.from(expectedSig);
   if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
@@ -145,6 +157,15 @@ const PII_PATTERNS: Array<{ label: string; regex: RegExp }> = [
 export interface GateValidationResult {
   ok: boolean;
   violations: string[];
+}
+
+export function isWithinPayloadLimit(body: unknown): boolean {
+  try {
+    const bytes = Buffer.byteLength(JSON.stringify(body ?? {}), 'utf8');
+    return bytes <= MAX_PAYLOAD_BYTES;
+  } catch {
+    return false;
+  }
 }
 
 /**

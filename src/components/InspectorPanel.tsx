@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Database, FileText, KeyRound, Lock, ShieldAlert } from 'lucide-react';
+import { CloudOff, Database, FileText, KeyRound, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import type { QueuedCohortJob } from '../engine/offlineStore';
 import type {
   ApplicantProfile,
   AuditEntry,
@@ -7,7 +8,7 @@ import type {
   MinimizedPayload,
 } from '../engine/types';
 
-type InspectorTab = 'diff' | 'audit' | 'security';
+type InspectorTab = 'diff' | 'audit' | 'queue' | 'security';
 
 interface InspectorPanelProps {
   profile: ApplicantProfile;
@@ -16,6 +17,9 @@ interface InspectorPanelProps {
   willTransmitRemote: boolean;
   gateStatus: string;
   auditLog: AuditEntry[];
+  queuedJobs: QueuedCohortJob[];
+  onFlushQueue: () => void;
+  isOnline: boolean;
   maskedToken: string | null;
   usedWebWorker: boolean;
   workerDurationMs: number;
@@ -28,6 +32,9 @@ export function InspectorPanel({
   willTransmitRemote,
   gateStatus,
   auditLog,
+  queuedJobs,
+  onFlushQueue,
+  isOnline,
   maskedToken,
   usedWebWorker,
   workerDurationMs,
@@ -86,11 +93,12 @@ export function InspectorPanel({
       )}
 
       {/* Inspector Tabs */}
-      <div className="flex gap-1.5 border-b border-slate-800 pb-2">
+      <div className="flex flex-wrap gap-1.5 border-b border-slate-800 pb-2">
         {(
           [
-            { id: 'diff', label: 'Payload Diff', icon: FileText },
+            { id: 'diff', label: 'Payload', icon: FileText },
             { id: 'audit', label: `Audit (${auditLog.length})`, icon: ShieldAlert },
+            { id: 'queue', label: `Queue (${queuedJobs.length})`, icon: CloudOff },
             { id: 'security', label: 'Token & DB', icon: KeyRound },
           ] as const
         ).map(({ id, label, icon: Icon }) => (
@@ -98,7 +106,7 @@ export function InspectorPanel({
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-medium transition ${
               tab === id
                 ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
                 : 'bg-slate-950 text-slate-400 hover:text-slate-200 border border-slate-800'
@@ -155,16 +163,57 @@ export function InspectorPanel({
         </div>
       )}
 
+      {tab === 'queue' && (
+        <div className="space-y-2.5 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="text-slate-300 font-medium">IndexedDB Offline Sync Queue</span>
+            <button
+              type="button"
+              onClick={onFlushQueue}
+              disabled={!isOnline || queuedJobs.length === 0}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40 disabled:opacity-40"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Sync Now
+            </button>
+          </div>
+          {queuedJobs.length === 0 ? (
+            <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-slate-400">
+              No pending operations. Switch to <strong>Simulated Offline</strong> and run a flow to
+              queue a minimized cohort lookup in IndexedDB.
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-56 overflow-y-auto">
+              {queuedJobs.map((job) => (
+                <div
+                  key={job.id}
+                  className="p-2.5 rounded-lg bg-slate-950 border border-amber-500/30 text-[11px] space-y-1"
+                >
+                  <div className="flex justify-between text-amber-300 font-medium">
+                    <span>Queued Cohort Sync</span>
+                    <span>{job.createdAt}</span>
+                  </div>
+                  <div className="font-mono text-slate-300 truncate">
+                    {JSON.stringify(job.wirePayload)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'security' && (
         <div className="space-y-2.5 text-xs">
           <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
             <div className="font-semibold text-slate-200 flex items-center gap-1.5">
               <KeyRound className="w-3.5 h-3.5 text-emerald-400" />
-              Anonymous Capability Token (In-Memory Only)
+              Capability-Based Authorization (In-Memory)
             </div>
             <p className="text-[11px] text-slate-400">
-              Never stored in <code>localStorage</code>. Contains zero user identity—only{' '}
-              <code>cohort:read</code> &amp; <code>process:minimized</code> scopes.
+              Short-lived HMAC capability token (not user authentication). Kept in memory only—never{' '}
+              <code>localStorage</code>—with scopes <code>cohort:read</code> &amp;{' '}
+              <code>process:minimized</code>.
             </p>
             <div className="font-mono text-[11px] text-emerald-300 pt-1">
               {maskedToken ?? 'Not requested yet (runs on first remote sync)'}
@@ -174,12 +223,13 @@ export function InspectorPanel({
           <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
             <div className="font-semibold text-slate-200 flex items-center gap-1.5">
               <Database className="w-3.5 h-3.5 text-sky-400" />
-              Zero-Trust Database Split
+              Zero-Trust Database Split &amp; Limits
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
-              <strong>Server:</strong> Read-only <code>cohortBenchmarks.json</code> (zero user or
-              PII tables). <strong>Client:</strong> Local browser memory / IndexedDB holds all
-              personal values.
+              <strong>Server:</strong> Read-only <code>cohortBenchmarks.json</code> (zero PII
+              tables), 16KB payload cap, best-effort per-instance rate limiting.{' '}
+              <strong>Client:</strong> IndexedDB stores cached cohort baselines, offline sync
+              queue, and local audit history.
             </p>
           </div>
         </div>

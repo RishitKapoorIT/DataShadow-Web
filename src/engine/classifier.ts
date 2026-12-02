@@ -58,19 +58,43 @@ export function isValidVerhoeff(raw: string): boolean {
   return c === 0;
 }
 
-export const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const PHONE_REGEX = /^(?:\+91[\s-]?)?[6-9]\d{9}$/;
+export const PAN_REGEX = /[A-Z]{5}[0-9]{4}[A-Z]/;
+export const EMAIL_REGEX = /[^\s@]+@[^\s@]+\.[^\s@]+/;
+export const PHONE_REGEX = /(?:\+91[\s-]?)?[6-9]\d{9}/;
 
-/** Classifies every field of an applicant profile for sensitivity and local-vs-remote handling. */
+/** Runs content-aware PII detectors across any string value regardless of field name. */
+export function detectSensitiveValue(
+  rawValue: string
+): { detector: 'LUHN' | 'VERHOEFF' | 'REGEX'; label: string } | null {
+  const trimmed = rawValue.trim();
+  if (!trimmed) return null;
+
+  if (isValidLuhn(trimmed)) {
+    return { detector: 'LUHN', label: 'Payment card checksum (Luhn)' };
+  }
+  if (isValidVerhoeff(trimmed)) {
+    return { detector: 'VERHOEFF', label: '12-digit national ID checksum (Verhoeff)' };
+  }
+  if (EMAIL_REGEX.test(trimmed)) {
+    return { detector: 'REGEX', label: 'Email address pattern' };
+  }
+  if (PAN_REGEX.test(trimmed.toUpperCase())) {
+    return { detector: 'REGEX', label: 'PAN tax ID pattern' };
+  }
+  if (PHONE_REGEX.test(trimmed)) {
+    return { detector: 'REGEX', label: 'Phone number pattern' };
+  }
+  return null;
+}
+
+/** Classifies every field using both content-aware value detectors and schema rules. */
 export function classifyProfile(profile: ApplicantProfile): FieldClassification[] {
-  const results: FieldClassification[] = [
+  const baseRules: Array<Omit<FieldClassification, 'detectedSensitivePattern'>> = [
     {
       field: 'fullName',
       category: 'IDENTITY',
       sensitivity: 'HIGH',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: profile.fullName.trim().length > 0,
       reason: 'Direct personal identifier — must never leave browser',
     },
     {
@@ -78,23 +102,20 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'IDENTITY',
       sensitivity: 'HIGH',
       detector: 'REGEX',
-      detectedSensitivePattern: EMAIL_REGEX.test(profile.email.trim()),
-      reason: 'Contact PII detected via email pattern',
+      reason: 'Contact PII — must never leave browser',
     },
     {
       field: 'phone',
       category: 'IDENTITY',
       sensitivity: 'HIGH',
       detector: 'REGEX',
-      detectedSensitivePattern: PHONE_REGEX.test(profile.phone.trim()),
-      reason: 'Contact PII detected via phone pattern',
+      reason: 'Contact PII — must never leave browser',
     },
     {
       field: 'pan',
       category: 'FINANCIAL_ID',
       sensitivity: 'HIGH',
       detector: 'REGEX',
-      detectedSensitivePattern: PAN_REGEX.test(profile.pan.trim().toUpperCase()),
       reason: 'Tax identifier (PAN format) — strictly local',
     },
     {
@@ -102,27 +123,20 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'FINANCIAL_ID',
       sensitivity: 'HIGH',
       detector: 'VERHOEFF',
-      detectedSensitivePattern: isValidVerhoeff(profile.aadhaarId),
-      reason: isValidVerhoeff(profile.aadhaarId)
-        ? '12-digit national ID verified via Verhoeff checksum'
-        : '12-digit national ID field — treated as high-sensitivity PII',
+      reason: '12-digit national ID field — strictly local',
     },
     {
       field: 'cardNumber',
       category: 'FINANCIAL_ID',
       sensitivity: 'HIGH',
       detector: 'LUHN',
-      detectedSensitivePattern: isValidLuhn(profile.cardNumber),
-      reason: isValidLuhn(profile.cardNumber)
-        ? 'Payment card verified via Luhn checksum'
-        : 'Payment instrument field — strictly local',
+      reason: 'Payment instrument field — strictly local',
     },
     {
       field: 'monthlyIncome',
       category: 'FINANCIAL_EXACT',
       sensitivity: 'HIGH',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: true,
       reason: 'Exact income stays local; generalized into an income band',
     },
     {
@@ -130,7 +144,6 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'FINANCIAL_EXACT',
       sensitivity: 'HIGH',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: true,
       reason: 'Exact obligations stay local; used for local DTI math',
     },
     {
@@ -138,7 +151,6 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'FINANCIAL_EXACT',
       sensitivity: 'MEDIUM',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: false,
       reason: 'Exact requested amount kept local; used during reconstruction',
     },
     {
@@ -146,7 +158,6 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'DEMOGRAPHIC',
       sensitivity: 'MEDIUM',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: false,
       reason: 'Exact age generalized into ageBand before transmission',
     },
     {
@@ -154,7 +165,6 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'DEMOGRAPHIC',
       sensitivity: 'LOW',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: false,
       reason: 'Coarse city tier safe for cohort benchmarking',
     },
     {
@@ -162,10 +172,27 @@ export function classifyProfile(profile: ApplicantProfile): FieldClassification[
       category: 'DEMOGRAPHIC',
       sensitivity: 'LOW',
       detector: 'SCHEMA_RULE',
-      detectedSensitivePattern: false,
       reason: 'Generalized into tenureBand for cohort APR lookup',
     },
   ];
 
-  return results;
+  return baseRules.map((rule) => {
+    const raw = profile[rule.field];
+    const valueHit = typeof raw === 'string' ? detectSensitiveValue(raw) : null;
+
+    if (valueHit) {
+      return {
+        ...rule,
+        sensitivity: 'HIGH',
+        detector: valueHit.detector,
+        detectedSensitivePattern: true,
+        reason: `${valueHit.label} detected in value — locked locally`,
+      };
+    }
+
+    return {
+      ...rule,
+      detectedSensitivePattern: rule.sensitivity === 'HIGH',
+    };
+  });
 }

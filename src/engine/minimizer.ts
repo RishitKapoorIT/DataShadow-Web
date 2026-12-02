@@ -51,17 +51,17 @@ export function minimizeProfile(profile: ApplicantProfile): {
   const tenureBand = toTenureBand(profile.tenureMonths);
   const guardrailsApplied: string[] = [];
 
-  // K-Anonymity guardrail: widen rare age + high-income combinations to prevent re-identification
+  // K-anonymity-inspired widening heuristic for rare age + high-income combinations
   if ((profile.age < 23 || profile.age >= 60) && profile.monthlyIncome >= 250000) {
     ageBand = profile.age < 23 ? '18-34' : '45+';
     incomeBand = '150k+';
     guardrailsApplied.push(
-      'K-Anonymity guardrail: widened ageBand and incomeBand for rare outlier cohort'
+      'Widening heuristic: broadened ageBand and incomeBand for rare outlier combination'
     );
   } else if (profile.cityTier === 'Tier-3' && profile.monthlyIncome >= 250000) {
     incomeBand = '150k+';
     guardrailsApplied.push(
-      'K-Anonymity guardrail: widened incomeBand for Tier-3 high-income outlier'
+      'Widening heuristic: broadened incomeBand for Tier-3 high-income combination'
     );
   }
 

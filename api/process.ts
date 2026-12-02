@@ -1,5 +1,6 @@
 import {
   applySecurityAndRateLimit,
+  isWithinPayloadLimit,
   scoreCohort,
   validateMinimizedPayload,
   verifyCapabilityToken,
@@ -23,6 +24,11 @@ export default function handler(req: ApiRequestLike, res: ApiResponseLike) {
   const auth = verifyCapabilityToken(authHeader);
   if (!auth.valid) {
     res.status(401).json({ error: auth.reason });
+    return;
+  }
+
+  if (!isWithinPayloadLimit(req.body)) {
+    res.status(413).json({ error: 'Payload exceeds 16KB limit' });
     return;
   }
 

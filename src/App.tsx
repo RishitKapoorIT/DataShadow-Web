@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -12,6 +12,16 @@ import {
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
 import { FieldClassificationTable } from './components/FieldClassificationTable';
 import { InspectorPanel } from './components/InspectorPanel';
+import {
+  enqueueSyncJob,
+  getCachedCohort,
+  getPendingSyncJobs,
+  loadAuditEntries,
+  removeSyncJob,
+  saveAuditEntries,
+  saveCachedCohort,
+  type QueuedCohortJob,
+} from './engine/offlineStore';
 import { DEMO_PRESETS, FALLBACK_COHORT_BASELINE } from './engine/presets';
 import { reconstructOfferLocally } from './engine/reconstructor';
 import type {
@@ -38,11 +48,17 @@ function nowTime(): string {
 export default function App() {
   const [profile, setProfile] = useState<ApplicantProfile>(DEMO_PRESETS[0].profile);
   const [privacyMode, setPrivacyMode] = useState<PrivacyMode>('balanced');
-  const [networkState, setNetworkState] = useState<NetworkState>('online');
+  const [networkState, setNetworkState] = useState<NetworkState>(
+    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
+  );
   const [naiveMode, setNaiveMode] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('input');
   const [guideOpen, setGuideOpen] = useState(false);
   const [serverCohort, setServerCohort] = useState<CohortBenchmarkResponse | null>(null);
+  const [cachedCohort, setCachedCohort] = useState<CohortBenchmarkResponse>(
+    FALLBACK_COHORT_BASELINE
+  );
+  const [queuedJobs, setQueuedJobs] = useState<QueuedCohortJob[]>([]);
   const [gateStatus, setGateStatus] = useState<string>('Ready — click Run Zero-Trust Flow');
   const [isProcessing, setIsProcessing] = useState(false);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
@@ -61,29 +77,98 @@ export default function App() {
   } = useDataShadowWorker(profile, privacyMode, networkState);
 
   const willTransmitRemote = privacyMode === 'balanced' && networkState === 'online';
-  const activeCohort =
-    willTransmitRemote && serverCohort ? serverCohort : FALLBACK_COHORT_BASELINE;
+  const activeCohort = willTransmitRemote && serverCohort ? serverCohort : cachedCohort;
   const reconstructedOffer = useMemo(
     () => reconstructOfferLocally(profile, activeCohort),
     [profile, activeCohort]
   );
 
-  function appendAudit(entries: Array<Omit<AuditEntry, 'timestamp'>>) {
+  const appendAudit = useCallback((entries: Array<Omit<AuditEntry, 'timestamp'>>) => {
     const t = nowTime();
-    setAuditLog((prev) => [
-      ...entries.map((e) => ({ ...e, timestamp: t })),
-      ...prev,
-    ].slice(0, 40));
-  }
+    const stamped = entries.map((e) => ({ ...e, timestamp: t }));
+    setAuditLog((prev) => [...stamped, ...prev].slice(0, 40));
+    void saveAuditEntries(stamped);
+  }, []);
 
-  async function ensureMemoryToken(): Promise<string> {
+  const ensureMemoryToken = useCallback(async (): Promise<string> => {
     if (memoryTokenRef.current) return memoryTokenRef.current;
     const sessionRes = await fetch('/api/session', { method: 'POST' });
     const { token } = (await sessionRes.json()) as { token: string };
     memoryTokenRef.current = token;
     setMaskedToken(maskToken(token));
     return token;
-  }
+  }, []);
+
+  const flushOfflineQueue = useCallback(async () => {
+    const jobs = await getPendingSyncJobs();
+    if (jobs.length === 0) return;
+
+    try {
+      const token = await ensureMemoryToken();
+      let syncedCount = 0;
+      for (const job of jobs) {
+        const res = await fetch('/api/process', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(job.wirePayload),
+        });
+        if (res.ok) {
+          const cohort = (await res.json()) as CohortBenchmarkResponse;
+          setServerCohort(cohort);
+          const localCacheCopy: CohortBenchmarkResponse = { ...cohort, source: 'LOCAL_CACHE' };
+          setCachedCohort(localCacheCopy);
+          await saveCachedCohort(localCacheCopy);
+          await removeSyncJob(job.id);
+          syncedCount += 1;
+        }
+      }
+      setQueuedJobs(await getPendingSyncJobs());
+      if (syncedCount > 0) {
+        setGateStatus(`Reconnected — synced ${syncedCount} queued cohort operation(s)`);
+        appendAudit([
+          {
+            stage: 'NETWORK',
+            message: `Auto-synced ${syncedCount} queued operation(s) from IndexedDB`,
+          },
+        ]);
+      }
+    } catch {
+      // Remain queued until connectivity is truly restored
+    }
+  }, [appendAudit, ensureMemoryToken]);
+
+  useEffect(() => {
+    void (async () => {
+      const [cached, jobs, storedAudit] = await Promise.all([
+        getCachedCohort(),
+        getPendingSyncJobs(),
+        loadAuditEntries(),
+      ]);
+      if (cached) setCachedCohort(cached);
+      setQueuedJobs(jobs);
+      if (storedAudit.length > 0) setAuditLog(storedAudit);
+    })();
+  }, []);
+
+  useEffect(() => {
+    const handleOnline = () => setNetworkState('online');
+    const handleOffline = () => setNetworkState('offline');
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (networkState === 'online' && privacyMode === 'balanced' && queuedJobs.length > 0) {
+      void flushOfflineQueue();
+    }
+  }, [networkState, privacyMode, queuedJobs.length, flushOfflineQueue]);
 
   async function runFlow() {
     setIsProcessing(true);
@@ -108,10 +193,24 @@ export default function App() {
     try {
       if (!willTransmitRemote) {
         setServerCohort(null);
+        if (networkState === 'offline' && privacyMode === 'balanced') {
+          await enqueueSyncJob({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            createdAt: nowTime(),
+            wirePayload: {
+              ageBand: minimizedPayload.ageBand,
+              incomeBand: minimizedPayload.incomeBand,
+              cityTier: minimizedPayload.cityTier,
+              dtiBucket: minimizedPayload.dtiBucket,
+              tenureBand: minimizedPayload.tenureBand,
+            },
+          });
+          setQueuedJobs(await getPendingSyncJobs());
+        }
         const msg =
           privacyMode === 'max_privacy'
             ? 'Max Privacy: 0 bytes transmitted — computed 100% locally'
-            : 'Offline Mode: using cached cohort baseline & queuing sync';
+            : 'Offline Mode: using IndexedDB cohort cache & queued sync';
         setGateStatus(msg);
         batch.push({ stage: 'POLICY', message: msg });
         batch.push({
@@ -177,6 +276,9 @@ export default function App() {
 
       const cohort = (await res.json()) as CohortBenchmarkResponse;
       setServerCohort(cohort);
+      const localCacheCopy: CohortBenchmarkResponse = { ...cohort, source: 'LOCAL_CACHE' };
+      setCachedCohort(localCacheCopy);
+      void saveCachedCohort(localCacheCopy);
       setGateStatus('200 OK — Minimized cohort benchmarks received & reconstructed locally');
       batch.push({
         stage: 'NETWORK',
@@ -572,6 +674,9 @@ export default function App() {
             willTransmitRemote={willTransmitRemote}
             gateStatus={gateStatus}
             auditLog={auditLog}
+            queuedJobs={queuedJobs}
+            onFlushQueue={() => void flushOfflineQueue()}
+            isOnline={networkState === 'online'}
             maskedToken={maskedToken}
             usedWebWorker={usedWebWorker}
             workerDurationMs={workerDurationMs}

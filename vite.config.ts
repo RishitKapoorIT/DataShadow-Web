@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { VitePWA } from 'vite-plugin-pwa';
 import { issueCapabilityToken, scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './api/_lib';
 
 function localZeroTrustApiPlugin(): Plugin {
@@ -77,5 +78,22 @@ function localZeroTrustApiPlugin(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), localZeroTrustApiPlugin()],
+  plugins: [
+    react(),
+    localZeroTrustApiPlugin(),
+    VitePWA({
+      registerType: 'autoUpdate',
+      manifest: {
+        name: 'DataShadow Web',
+        short_name: 'DataShadow',
+        description: 'Zero-Trust Personal Data Architecture',
+        theme_color: '#020617',
+        background_color: '#020617',
+        display: 'standalone',
+      },
+      workbox: {
+        navigateFallbackDenylist: [/^\/api\//],
+      },
+    }),
+  ],
 });
