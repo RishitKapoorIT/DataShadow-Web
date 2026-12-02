@@ -1,11 +1,22 @@
 import { useState } from 'react';
-import { CloudOff, Database, FileText, KeyRound, Lock, RefreshCw, ShieldAlert } from 'lucide-react';
+import {
+  CloudOff,
+  Database,
+  Download,
+  FileText,
+  KeyRound,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react';
+import { buildPrivacyReceipt, formatReceiptMarkdown } from '../engine/auditExport';
 import type { QueuedCohortJob } from '../engine/offlineStore';
 import type {
   ApplicantProfile,
   AuditEntry,
   MinimizationMetrics,
   MinimizedPayload,
+  PolicyDecision,
 } from '../engine/types';
 
 type InspectorTab = 'diff' | 'audit' | 'queue' | 'security';
@@ -14,6 +25,7 @@ interface InspectorPanelProps {
   profile: ApplicantProfile;
   minimizedPayload: MinimizedPayload;
   metrics: MinimizationMetrics;
+  policies: PolicyDecision[];
   willTransmitRemote: boolean;
   gateStatus: string;
   auditLog: AuditEntry[];
@@ -25,10 +37,21 @@ interface InspectorPanelProps {
   workerDurationMs: number;
 }
 
+function downloadTextFile(filename: string, content: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function InspectorPanel({
   profile,
   minimizedPayload,
   metrics,
+  policies,
   willTransmitRemote,
   gateStatus,
   auditLog,
@@ -141,7 +164,44 @@ export function InspectorPanel({
       )}
 
       {tab === 'audit' && (
-        <div className="max-h-72 overflow-y-auto space-y-1.5 pr-1">
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-slate-400">Zero-PII Proof Receipt</span>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const receipt = buildPrivacyReceipt(metrics, minimizedPayload, policies, auditLog);
+                  downloadTextFile(
+                    'datashadow-privacy-receipt.json',
+                    JSON.stringify(receipt, null, 2),
+                    'application/json'
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700"
+              >
+                <Download className="w-3 h-3" />
+                JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const receipt = buildPrivacyReceipt(metrics, minimizedPayload, policies, auditLog);
+                  downloadTextFile(
+                    'datashadow-privacy-receipt.md',
+                    formatReceiptMarkdown(receipt),
+                    'text/markdown'
+                  );
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 border border-slate-700"
+              >
+                <Download className="w-3 h-3" />
+                MD
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
           {auditLog.length === 0 ? (
             <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-400">
               Click <strong>Run Zero-Trust Flow</strong> to record live security events.
@@ -160,6 +220,7 @@ export function InspectorPanel({
               </div>
             ))
           )}
+          </div>
         </div>
       )}
 
