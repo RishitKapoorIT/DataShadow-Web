@@ -7,6 +7,7 @@ import {
   validateMinimizedPayload,
   verifyCapabilityToken,
 } from '../../../api/_lib';
+import { buildPrivacyReceipt, formatReceiptMarkdown } from '../auditExport';
 import { classifyProfile, isValidLuhn, isValidVerhoeff } from '../classifier';
 import { computeMinimizationMetrics, minimizeProfile } from '../minimizer';
 import { evaluateExecutionPolicies } from '../policyEngine';
@@ -151,5 +152,21 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(cohort.source).toBe('REMOTE_SERVER');
     expect(cohort.cohortMedianLoan).toBeGreaterThan(0);
     expect(cohort.baseAprMin).toBeLessThan(cohort.baseAprMax);
+  });
+
+  it('builds sanitized privacy audit receipts with zero raw PII', () => {
+    const profile = DEMO_PRESETS[0].profile;
+    const { payload } = minimizeProfile(profile);
+    const policies = evaluateExecutionPolicies('balanced', 'online');
+    const metrics = computeMinimizationMetrics(profile, payload, classifyProfile(profile), true);
+
+    const receipt = buildPrivacyReceipt(metrics, payload, policies, []);
+    const serialized = JSON.stringify(receipt);
+    const md = formatReceiptMarkdown(receipt);
+
+    expect(receipt.rawPiiIncluded).toBe(false);
+    expect(serialized).not.toContain(profile.email);
+    expect(serialized).not.toContain(profile.pan);
+    expect(md).toContain('DataShadow Privacy Audit Receipt');
   });
 });

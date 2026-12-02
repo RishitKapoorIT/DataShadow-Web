@@ -671,6 +671,7 @@ export default function App() {
             profile={profile}
             minimizedPayload={minimizedPayload}
             metrics={metrics}
+            policies={policies}
             willTransmitRemote={willTransmitRemote}
             gateStatus={gateStatus}
             auditLog={auditLog}
