@@ -1,9 +1,22 @@
 # DataShadow Web (`03SNH-WD-03`)
 
+[![CI](https://github.com/RishitKapoorIT/DataShadow-Web/actions/workflows/ci.yml/badge.svg)](https://github.com/RishitKapoorIT/DataShadow-Web/actions/workflows/ci.yml)
+
 > **"DataShadow doesn't ask the server to protect your data. It makes sure the server never receives what it doesn't need."**
 
 **Live Demo:** https://datashadow-web.vercel.app  
 **Track:** SpectoV National Hackathon (SNH '26) — Web Development (`03SNH-WD-03`)
+
+## WD-03 Requirement-to-Implementation Map
+
+| WD-03 Challenge Requirement | Implementation |
+| :--- | :--- |
+| **Identifying sensitive fields** | Content-aware Luhn, Verhoeff & Regex across all string fields in [`src/engine/classifier.ts`](src/engine/classifier.ts) (runs in [`src/engine/worker.ts`](src/engine/worker.ts)) |
+| **Classifying computation** | Operation-level sensitivity & server-dependency rules in [`src/engine/policyEngine.ts`](src/engine/policyEngine.ts) |
+| **Deciding local vs. remote execution** | Dynamic `LOCAL` / `REMOTE` / `LOCAL_CACHED` / `QUEUED` routing in [`src/engine/policyEngine.ts`](src/engine/policyEngine.ts) & [`src/components/ExecutionObservatory.tsx`](src/components/ExecutionObservatory.tsx) |
+| **Transforming data before transmission** | Band generalization & rare-combination widening heuristic in [`src/engine/minimizer.ts`](src/engine/minimizer.ts) + strict 422 gate in [`api/process.ts`](api/process.ts) |
+| **Maintaining functionality under restricted connectivity** | `vite-plugin-pwa` Service Worker + IndexedDB cache & auto-sync queue in [`src/engine/offlineStore.ts`](src/engine/offlineStore.ts) |
+| **Reconstructing server-side results without raw data** | Client-side offer assembly joining cohort benchmarks with exact local finances in [`src/engine/reconstructor.ts`](src/engine/reconstructor.ts) |
 
 ---
 
@@ -61,6 +74,12 @@ Traditional web apps send full personal profiles (names, emails, IDs, exact sala
 npm install
 npm test
 npm run dev
+```
+
+Verify the live Zero-Trust Server Gate (`200`, `401`, `413`, `422`):
+
+```bash
+BASE_URL=https://datashadow-web.vercel.app npm run verify:gate
 ```
 
 For production on Vercel, configure `DATASHADOW_TOKEN_SECRET` in environment variables.
