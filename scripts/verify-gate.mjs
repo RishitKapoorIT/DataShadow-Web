@@ -1,0 +1,73 @@
+/**
+ * Verifies the live Zero-Trust Server Gate against local dev or production:
+ *   BASE_URL=https://datashadow-web.vercel.app node scripts/verify-gate.mjs
+ */
+
+const baseUrl = (process.env.BASE_URL || 'http://localhost:5173').replace(/\/$/, '');
+
+async function assertStatus(label, actual, expected) {
+  if (actual !== expected) {
+    throw new Error(`${label}: expected HTTP ${expected}, got ${actual}`);
+  }
+  console.log(`PASS ${label} -> HTTP ${actual}`);
+}
+
+async function main() {
+  console.log(`Verifying DataShadow Gate at ${baseUrl}`);
+
+  const health = await fetch(`${baseUrl}/api/health`);
+  await assertStatus('GET /api/health', health.status, 200);
+
+  const sessionRes = await fetch(`${baseUrl}/api/session`, { method: 'POST' });
+  await assertStatus('POST /api/session', sessionRes.status, 200);
+  const { token } = await sessionRes.json();
+  if (!token) throw new Error('Missing capability token from /api/session');
+
+  const unauthRes = await fetch(`${baseUrl}/api/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer invalid.token' },
+    body: JSON.stringify({}),
+  });
+  await assertStatus('POST /api/process (invalid token)', unauthRes.status, 401);
+
+  const piiRes = await fetch(`${baseUrl}/api/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      ageBand: '25-34',
+      incomeBand: '80k-150k',
+      cityTier: 'Tier-1',
+      dtiBucket: '0-20%',
+      tenureBand: '25-60m',
+      email: 'leak@example.test',
+    }),
+  });
+  await assertStatus('POST /api/process (raw PII blocked)', piiRes.status, 422);
+
+  const oversizeRes = await fetch(`${baseUrl}/api/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ blob: 'x'.repeat(17 * 1024) }),
+  });
+  await assertStatus('POST /api/process (>16KB blocked)', oversizeRes.status, 413);
+
+  const okRes = await fetch(`${baseUrl}/api/process`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      ageBand: '25-34',
+      incomeBand: '80k-150k',
+      cityTier: 'Tier-1',
+      dtiBucket: '0-20%',
+      tenureBand: '25-60m',
+    }),
+  });
+  await assertStatus('POST /api/process (minimized payload)', okRes.status, 200);
+
+  console.log('All gate checks passed.');
+}
+
+main().catch((err) => {
+  console.error('Gate verification failed:', err.message);
+  process.exit(1);
+});

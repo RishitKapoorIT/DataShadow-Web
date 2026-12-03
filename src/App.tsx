@@ -3,6 +3,7 @@ import { ArrowRight, HelpCircle, Layers, Lock, Shield, WifiOff } from 'lucide-re
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { BoundaryHero } from './components/BoundaryHero';
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
+import { ExecutionObservatory, type ExecutionStage } from './components/ExecutionObservatory';
 import { InspectorPanel } from './components/InspectorPanel';
 import {
   enqueueSyncJob,
@@ -79,6 +80,169 @@ export default function App() {
     () => reconstructOfferLocally(profile, activeCohort),
     [profile, activeCohort]
   );
+
+  const executionStages = useMemo<ExecutionStage[]>(() => {
+    const hasExecuted = runCount > 0;
+    const highCount = classifications.filter((c) => c.sensitivity === 'HIGH').length;
+    const cohortPolicy = policies.find((p) => p.operation === 'cohort_benchmarking');
+    const workerLabel = usedWebWorker ? 'Browser Web Worker' : 'Browser main thread';
+
+    const gateOutcome = !hasExecuted
+      ? 'READY'
+      : gateBlocked
+      ? 'BLOCKED'
+      : willTransmitRemote
+      ? 'REMOTE'
+      : 'SKIPPED';
+
+    const cohortOutcome = !hasExecuted
+      ? 'READY'
+      : gateBlocked
+      ? 'SKIPPED'
+      : cohortPolicy?.execution === 'REMOTE'
+      ? 'REMOTE'
+      : cohortPolicy?.queuedForSync
+      ? 'QUEUED'
+      : 'LOCAL_CACHED';
+
+    const reconstructOutcome = !hasExecuted ? 'READY' : gateBlocked ? 'SKIPPED' : 'LOCAL';
+
+    return [
+      {
+        id: '01',
+        title: 'Sensitive-Data Classification',
+        subtitle: `${classifications.length} fields scanned · ${highCount} locked locally`,
+        outcome: hasExecuted ? 'LOCAL' : 'READY',
+        durationMs: hasExecuted ? workerDurationMs : undefined,
+        details: {
+          operation: 'Luhn, Verhoeff & Regex cross-field scan',
+          inputSummary: `${classifications.length} applicant fields (values kept local)`,
+          sensitivity: 'HIGH (Identity & exact financials)',
+          executionLocation: workerLabel,
+          outputSummary: `${highCount} high-sensitivity fields blocked from transmission`,
+        },
+      },
+      {
+        id: '02',
+        title: 'Computation Placement Policy',
+        subtitle: `Mode: ${privacyMode === 'max_privacy' ? 'Max Privacy' : 'Balanced'} · ${networkState}`,
+        outcome: hasExecuted ? 'LOCAL' : 'READY',
+        details: {
+          operation: 'evaluateExecutionPolicies()',
+          inputSummary: 'Operation sensitivity, server dependency & connectivity',
+          sensitivity: 'Policy metadata',
+          executionLocation: workerLabel,
+          outputSummary: willTransmitRemote
+            ? 'Routes math locally; allows minimized cohort lookup remotely'
+            : 'Routes all computation locally using cached cohort baseline',
+        },
+      },
+      {
+        id: '03',
+        title: 'Data Minimization & Widening',
+        subtitle: `${metrics.byteReductionPct}% smaller (${metrics.rawBytes}B → ${metrics.minimizedBytes}B)`,
+        outcome: hasExecuted ? 'LOCAL' : 'READY',
+        details: {
+          operation: 'minimizeProfile() + rare-combination widening',
+          inputSummary: 'Exact age, income, EMI, tenure & city tier',
+          sensitivity: 'MEDIUM → LOW (generalized)',
+          executionLocation: workerLabel,
+          outputSummary:
+            minimizedPayload.guardrailsApplied.length > 0
+              ? `5 bands prepared (${minimizedPayload.guardrailsApplied[0]})`
+              : `5 generalized bands (${minimizedPayload.ageBand}, ${minimizedPayload.incomeBand}, ${minimizedPayload.cityTier})`,
+        },
+      },
+      {
+        id: '04',
+        title: 'Server Security Gate',
+        subtitle: gateBlocked
+          ? 'HTTP 422 — Raw personal data rejected'
+          : willTransmitRemote
+          ? naiveMode
+            ? 'Demo: testing raw profile against gate'
+            : 'POST /api/process · Allowlist + PII scan'
+          : 'No network request made',
+        outcome: gateOutcome,
+        details: {
+          operation: 'Capability token + 16KB cap + 422 allowlist & PII scan',
+          inputSummary: gateBlocked
+            ? 'Raw profile (blocked by server)'
+            : willTransmitRemote
+            ? '5 generalized bands only'
+            : 'Skipped (local-only mode)',
+          sensitivity: 'Zero raw PII permitted',
+          executionLocation: willTransmitRemote ? 'Vercel Serverless (/api/process)' : 'Not called',
+          outputSummary: gateBlocked
+            ? 'HTTP 422 Unprocessable Entity — request refused'
+            : willTransmitRemote
+            ? 'HTTP 200 OK — Gate passed (0 sensitive fields)'
+            : '0 bytes transmitted',
+        },
+      },
+      {
+        id: '05',
+        title: 'Cohort Benchmarking',
+        subtitle:
+          cohortOutcome === 'REMOTE'
+            ? `Server cohort ${serverCohort?.cohortId ?? ''}`
+            : cohortOutcome === 'QUEUED'
+            ? 'Cached baseline used · Sync queued in IndexedDB'
+            : cohortOutcome === 'SKIPPED'
+            ? 'Skipped after 422 gate rejection'
+            : 'Cached cohort baseline (IndexedDB)',
+        outcome: cohortOutcome,
+        details: {
+          operation: 'Read-only cohort rate & median lookup',
+          inputSummary: 'Generalized age, income, city tier & DTI bands',
+          sensitivity: 'LOW (group benchmarks)',
+          executionLocation:
+            cohortOutcome === 'REMOTE'
+              ? 'Server cohortBenchmarks.json'
+              : 'Browser IndexedDB cache',
+          outputSummary:
+            cohortOutcome === 'SKIPPED'
+              ? 'No cohort data returned'
+              : `Cohort APR band ${activeCohort.baseAprMin}%–${activeCohort.baseAprMax}%`,
+        },
+      },
+      {
+        id: '06',
+        title: 'Local Result Reconstruction',
+        subtitle:
+          reconstructOutcome === 'SKIPPED'
+            ? 'Blocked — fix raw transmission mode'
+            : 'Joined cohort rates with exact local finances',
+        outcome: reconstructOutcome,
+        details: {
+          operation: 'reconstructOfferLocally()',
+          inputSummary: 'Server cohort rates + exact local income & EMI',
+          sensitivity: 'HIGH (re-joins local data)',
+          executionLocation: 'Browser (never leaves device)',
+          outputSummary:
+            reconstructOutcome === 'SKIPPED'
+              ? 'Skipped'
+              : `Max loan ₹${reconstructedOffer.personalizedMaxLoan.toLocaleString('en-IN')} at ~${reconstructedOffer.estimatedApr}% APR`,
+        },
+      },
+    ];
+  }, [
+    runCount,
+    classifications,
+    policies,
+    usedWebWorker,
+    workerDurationMs,
+    gateBlocked,
+    willTransmitRemote,
+    privacyMode,
+    networkState,
+    metrics,
+    minimizedPayload,
+    naiveMode,
+    serverCohort,
+    activeCohort,
+    reconstructedOffer,
+  ]);
 
   const appendAudit = useCallback((entries: Array<Omit<AuditEntry, 'timestamp'>>) => {
     const t = nowTime();
@@ -717,6 +881,9 @@ export default function App() {
               </>
             )}
           </div>
+
+          {/* Live Execution Observatory */}
+          <ExecutionObservatory stages={executionStages} hasExecuted={runCount > 0} />
 
           {/* Privacy Ledger + Collapsible Technical Proof */}
           <InspectorPanel
