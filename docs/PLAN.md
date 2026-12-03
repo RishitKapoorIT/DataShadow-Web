@@ -109,14 +109,14 @@ Instead of a multi-page CRUD app, use **one primary workspace** (+ a secondary *
 
 ## 5. 6-Day Execution Schedule (Dec 1 – Dec 6, 2026)
 
-| Day | Goal | Key Deliverables | Done When |
-| :--- | :--- | :--- | :--- |
-| **Dec 1** | **Foundation & Live Skeleton** | Fresh repo; plain-module PII classifier + policy engine + unit tests; minimal `/api/process` & `/api/health`; deploy hello-world frontend + backend | Raw input → decision table → minimized payload works end-to-end on a live URL |
-| **Dec 2** | **Engine, Checksums & Gate** | Web Worker local compute; Luhn/Verhoeff/PAN detectors; generalization + K-anonymity guardrail; server cohort scoring; **strict 422 gate**; client-side result reconstruction | End-to-end flow works with live computed metrics, and `curl` with raw PII returns `422` |
-| **Dec 3** | **Split-Pane UI & Inspector** | Input form + 1-click presets; classification & policy table; reconstructed offer card; Payload Diff (Naive vs. DataShadow); Audit Trail; Privacy Mode selector | Full story is understandable on one screen without narration |
-| **Dec 4** | **Offline-First & Hardening** | `vite-plugin-pwa` service worker app shell; IndexedDB queue + auto-sync on reconnect; rate limiting & sanitized server logs | Airplane-mode / simulated-offline demo works start to finish and syncs on reconnect |
-| **Dec 5** | **Testing, Polish & Video** | Verification script (`verify.mjs`) + edge-case/attack-ish inputs; Architecture & Threat Model tab; `README.md`; **record 3–5 min demo video tonight** | Everything except final submission is complete and verified |
-| **Dec 6** | **Final QA & Submit** | Test live URL in Incognito, mobile browser, and fresh clone; verify repo is public & `.env` excluded; **submit by midday**; tag `v1.0.0` + backup | Submitted hours before cutoff with verified live links and backup video |
+| Day | Goal | Status | Key Deliverables | What Is Left |
+| :--- | :--- | :--- | :--- | :--- |
+| **Dec 1** | **Foundation & Live Skeleton** | ✅ **Done** | Repo (`DataShadow-Web`), engine modules + Vitest tests, `/api/health`, `/api/session`, `/api/process`, live Vercel deployment | — |
+| **Dec 2** | **Engine, Checksums & Gate** | ✅ **Done** | Web Worker (`worker.ts`), cross-field Luhn/Verhoeff/PAN/Email/Phone detectors, generalization + widening heuristic, `cohortBenchmarks.json`, strict `422` gate + `16KB` cap (`413`), local result reconstruction, Vercel `DATASHADOW_TOKEN_SECRET` | — |
+| **Dec 3** | **Warm Paper UI & Inspector** | ✅ **Done** | Warm Paper editorial UI, `BoundaryHero` + 5-dot pipeline, empty-form **See Demo** flow, reconstructed offer card, Privacy Ledger + collapsible Technical Proof (Payload Diff, Classifier, Audit & JSON/MD Export, Queue, Token & DB) | — |
+| **Dec 4** | **Offline-First & Hardening** | ✅ **Built** *(verify)* | `vite-plugin-pwa` Service Worker shell, `idb` IndexedDB cache + auto-sync queue, security headers, strict CORS, rate limiting, sanitized server logs | Manual airplane-mode test on live Vercel URL |
+| **Dec 5** | **Testing, Polish & Video** | ⏳ **In Progress** | `README.md` + GitHub Actions CI done; **7/7** unit tests passing | Issue `#2` (In-App Architecture & Threat Model tab), Issue `#3` (`scripts/verify-gate.mjs` + CI badge/screenshots in README), record 3–5 min demo video |
+| **Dec 6** | **Final QA & Submit** | ⬜ **Pending** | — | Final QA (Incognito, mobile, fresh clone), `v1.0.0` GitHub Release + ZIP backup, submit on SNH portal by midday |
 
 ### Cut Order (If Behind Schedule)
 1. Drop pasted-text input first (keep structured form + presets).

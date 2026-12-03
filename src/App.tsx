@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, HelpCircle, Lock, Shield, WifiOff } from 'lucide-react';
+import { ArrowRight, HelpCircle, Layers, Lock, Shield, WifiOff } from 'lucide-react';
+import { ArchitectureModal } from './components/ArchitectureModal';
 import { BoundaryHero } from './components/BoundaryHero';
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -45,6 +46,7 @@ export default function App() {
   const [naiveMode, setNaiveMode] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('input');
   const [guideOpen, setGuideOpen] = useState(false);
+  const [archOpen, setArchOpen] = useState(false);
   const [serverCohort, setServerCohort] = useState<CohortBenchmarkResponse | null>(null);
   const [cachedCohort, setCachedCohort] = useState<CohortBenchmarkResponse>(
     FALLBACK_COHORT_BASELINE
@@ -347,6 +349,15 @@ export default function App() {
               }`}
             >
               {networkState === 'offline' ? 'Offline' : 'Online'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setArchOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-card text-xs font-medium border border-hairline bg-surface hover:bg-paper text-ink transition"
+            >
+              <Layers className="w-3.5 h-3.5 text-ink" />
+              Architecture
             </button>
 
             <button
@@ -754,6 +765,7 @@ export default function App() {
       </footer>
 
       <DevToolsGuideModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+      <ArchitectureModal open={archOpen} onClose={() => setArchOpen(false)} />
     </div>
   );
 }
