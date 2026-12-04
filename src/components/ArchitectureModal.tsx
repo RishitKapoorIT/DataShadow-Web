@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { ArrowRight, CheckCircle2, Layers, Lock, Server, ShieldAlert, X } from 'lucide-react';
 
 interface ArchitectureModalProps {
@@ -6,6 +7,15 @@ interface ArchitectureModalProps {
 }
 
 export function ArchitectureModal({ open, onClose }: ArchitectureModalProps) {
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   return (

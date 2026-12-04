@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronDown, ChevronUp, Download, Lock, RefreshCw } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Eye, EyeOff, Lock, RefreshCw } from 'lucide-react';
 import { buildPrivacyReceipt, formatReceiptMarkdown } from '../engine/auditExport';
 import type { QueuedCohortJob } from '../engine/offlineStore';
 import type {
@@ -21,6 +21,9 @@ interface InspectorPanelProps {
   classifications: FieldClassification[];
   policies: PolicyDecision[];
   willTransmitRemote: boolean;
+  hasExecuted: boolean;
+  lastHttpStatus: number | null;
+  rawPiiAttempted: boolean;
   gateStatus: string;
   gateBlocked: boolean;
   auditLog: AuditEntry[];
@@ -42,6 +45,28 @@ function downloadTextFile(filename: string, content: string, mimeType: string) {
   URL.revokeObjectURL(url);
 }
 
+function maskProfileForDisplay(profile: ApplicantProfile): Record<string, string | number> {
+  const maskStr = (val: string, keepEnd = 2) => {
+    if (!val) return '';
+    if (val.length <= keepEnd) return '••••';
+    return `${'•'.repeat(Math.min(8, val.length - keepEnd))}${val.slice(-keepEnd)}`;
+  };
+  return {
+    fullName: maskStr(profile.fullName, 1),
+    email: maskStr(profile.email, 4),
+    phone: maskStr(profile.phone, 2),
+    pan: maskStr(profile.pan, 2),
+    aadhaarId: maskStr(profile.aadhaarId, 4),
+    cardNumber: maskStr(profile.cardNumber, 4),
+    age: profile.age,
+    cityTier: profile.cityTier,
+    monthlyIncome: profile.monthlyIncome,
+    existingEmi: profile.existingEmi,
+    requestedLoan: profile.requestedLoan,
+    tenureMonths: profile.tenureMonths,
+  };
+}
+
 const STAYED_LOCAL = [
   'Full name',
   'Email & phone',
@@ -58,6 +83,9 @@ export function InspectorPanel({
   classifications,
   policies,
   willTransmitRemote,
+  hasExecuted,
+  lastHttpStatus,
+  rawPiiAttempted,
   gateStatus,
   gateBlocked,
   auditLog,
@@ -69,6 +97,7 @@ export function InspectorPanel({
   workerDurationMs,
 }: InspectorPanelProps) {
   const [expanded, setExpanded] = useState(false);
+  const [revealRaw, setRevealRaw] = useState(false);
   const [tab, setTab] = useState<TechTab>('diff');
 
   const wireObject = willTransmitRemote
@@ -89,9 +118,15 @@ export function InspectorPanel({
     { label: 'Tenure', value: minimizedPayload.tenureBand },
   ];
 
+  const wireHeading = !hasExecuted || !willTransmitRemote
+    ? `Prepared payload (${metrics.minimizedBytes} B — not sent yet)`
+    : gateBlocked
+    ? `Attempted test payload (POST /api/process · HTTP ${lastHttpStatus ?? 422} Rejected)`
+    : `Transmitted payload (${metrics.minimizedBytes} B · POST /api/process · HTTP ${lastHttpStatus ?? 200})`;
+
   return (
     <div className="space-y-5">
-      {/* 3 Headline Numbers (Max 3 visible by default) */}
+      {/* 3 Headline Numbers */}
       <div className="bg-surface border border-hairline rounded-card p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-serif text-lg font-medium text-ink">Privacy Ledger</h3>
@@ -99,10 +134,16 @@ export function InspectorPanel({
             className={`font-mono text-[11px] px-2 py-0.5 rounded border ${
               gateBlocked
                 ? 'border-crimson/40 text-crimson bg-crimson/5'
+                : lastHttpStatus === 200
+                ? 'border-forest/30 text-forest bg-forest/5'
                 : 'border-hairline text-muted bg-paper'
             }`}
           >
-            {gateBlocked ? '422 Blocked' : 'Gate Ready'}
+            {gateBlocked
+              ? `HTTP ${lastHttpStatus ?? 422} Blocked`
+              : lastHttpStatus === 200
+              ? 'HTTP 200 Verified'
+              : 'Gate Ready'}
           </span>
         </div>
 
@@ -113,7 +154,7 @@ export function InspectorPanel({
               <span className="text-base text-muted">/{metrics.totalFields}</span>
             </div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-              Fields shared
+              {hasExecuted && willTransmitRemote ? 'Fields transmitted' : 'Fields prepared'}
             </div>
           </div>
           <div>
@@ -130,10 +171,10 @@ export function InspectorPanel({
                 gateBlocked ? 'text-crimson' : 'text-ink'
               }`}
             >
-              {gateBlocked ? '422' : '0'}
+              {gateBlocked ? '0' : '0'}
             </div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-              {gateBlocked ? 'Unsafe blocked' : 'Raw PII sent'}
+              {rawPiiAttempted ? 'Raw PII accepted' : 'Raw PII sent'}
             </div>
           </div>
         </div>
@@ -142,7 +183,11 @@ export function InspectorPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="space-y-2">
             <div className="font-mono text-[10px] uppercase tracking-wider text-clay">
-              {willTransmitRemote ? 'Shared with server' : 'Not shared (local only)'}
+              {willTransmitRemote
+                ? hasExecuted
+                  ? 'Shared with server'
+                  : 'Prepared for server'
+                : 'Not shared (local only)'}
             </div>
             <ul className="space-y-1.5">
               {transmittedRows.map((row) => (
@@ -177,7 +222,9 @@ export function InspectorPanel({
           </div>
         </div>
 
-        <p className="text-xs text-muted">{gateStatus}</p>
+        <p role="status" aria-live="polite" className="text-xs text-muted">
+          {gateStatus}
+        </p>
 
         {minimizedPayload.guardrailsApplied.length > 0 && (
           <div className="p-2.5 rounded-card bg-paper border border-hairline text-xs text-ink">
@@ -237,19 +284,27 @@ export function InspectorPanel({
           {tab === 'diff' && (
             <div className="space-y-3">
               <div className="space-y-1">
-                <div className="font-mono text-[11px] text-clay">
-                  DataShadow Wire Payload ({metrics.minimizedBytes} B — Sent to /api/process)
-                </div>
+                <div className="font-mono text-[11px] text-clay">{wireHeading}</div>
                 <pre className="p-3 rounded-card bg-paper border border-hairline font-mono text-[11px] text-ink overflow-x-auto">
                   {JSON.stringify(wireObject, null, 2)}
                 </pre>
               </div>
               <div className="space-y-1">
-                <div className="font-mono text-[11px] text-forest">
-                  Raw Local Profile ({metrics.rawBytes} B — Never Transmitted)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-forest">
+                    Raw Local Profile ({metrics.rawBytes} B — Masked by default)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRevealRaw((r) => !r)}
+                    className="inline-flex items-center gap-1 font-mono text-[10px] px-2 py-0.5 rounded bg-paper border border-hairline text-muted hover:text-ink"
+                  >
+                    {revealRaw ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                    {revealRaw ? 'Mask values' : 'Reveal synthetic'}
+                  </button>
                 </div>
                 <pre className="p-3 rounded-card bg-paper border border-hairline font-mono text-[11px] text-muted overflow-x-auto max-h-44">
-                  {JSON.stringify(profile, null, 2)}
+                  {JSON.stringify(revealRaw ? profile : maskProfileForDisplay(profile), null, 2)}
                 </pre>
               </div>
             </div>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, HelpCircle, Layers, Lock, Shield, WifiOff } from 'lucide-react';
+import { ArrowRight, HelpCircle, Layers, Lock, WifiOff } from 'lucide-react';
 import { ArchitectureModal } from './components/ArchitectureModal';
 import { BoundaryHero } from './components/BoundaryHero';
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
@@ -57,6 +57,8 @@ export default function App() {
     'Ready — click "Check my eligibility" to test the boundary.'
   );
   const [gateBlocked, setGateBlocked] = useState(false);
+  const [lastHttpStatus, setLastHttpStatus] = useState<number | null>(null);
+  const [rawPiiAttempted, setRawPiiAttempted] = useState(false);
   const [runCount, setRunCount] = useState(0);
   const [isProcessing, setIsProcessing] = useState(false);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
@@ -254,31 +256,48 @@ export default function App() {
   const ensureMemoryToken = useCallback(async (): Promise<string> => {
     if (memoryTokenRef.current) return memoryTokenRef.current;
     const sessionRes = await fetch('/api/session', { method: 'POST' });
+    if (!sessionRes.ok) {
+      throw new Error(`Session failed (${sessionRes.status})`);
+    }
     const { token } = (await sessionRes.json()) as { token: string };
     memoryTokenRef.current = token;
     setMaskedToken(maskToken(token));
     return token;
   }, []);
 
+  const postProcess = useCallback(
+    async (body: unknown, retry = true): Promise<Response> => {
+      const token = await ensureMemoryToken();
+      const res = await fetch('/api/process', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      if (res.status === 401 && retry) {
+        memoryTokenRef.current = null;
+        setMaskedToken(null);
+        return postProcess(body, false);
+      }
+      return res;
+    },
+    [ensureMemoryToken]
+  );
+
   const flushOfflineQueue = useCallback(async () => {
     const jobs = await getPendingSyncJobs();
     if (jobs.length === 0) return;
 
     try {
-      const token = await ensureMemoryToken();
       let syncedCount = 0;
       for (const job of jobs) {
-        const res = await fetch('/api/process', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(job.wirePayload),
-        });
+        const res = await postProcess(job.wirePayload);
         if (res.ok) {
           const cohort = (await res.json()) as CohortBenchmarkResponse;
           setServerCohort(cohort);
+          setLastHttpStatus(res.status);
           const localCacheCopy: CohortBenchmarkResponse = { ...cohort, source: 'LOCAL_CACHE' };
           setCachedCohort(localCacheCopy);
           await saveCachedCohort(localCacheCopy);
@@ -300,7 +319,7 @@ export default function App() {
     } catch {
       // Remain queued until connectivity is truly restored
     }
-  }, [appendAudit, ensureMemoryToken]);
+  }, [appendAudit, postProcess]);
 
   useEffect(() => {
     void (async () => {
@@ -335,6 +354,7 @@ export default function App() {
   async function runFlow() {
     setIsProcessing(true);
     setGateBlocked(false);
+    setRawPiiAttempted(false);
     setRunCount((c) => c + 1);
 
     const sensitiveCount = classifications.filter((c) => c.sensitivity === 'HIGH').length;
@@ -358,6 +378,7 @@ export default function App() {
     try {
       if (!willTransmitRemote) {
         setServerCohort(null);
+        setLastHttpStatus(null);
         if (networkState === 'offline' && privacyMode === 'balanced') {
           await enqueueSyncJob({
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -387,22 +408,16 @@ export default function App() {
         return;
       }
 
-      const token = await ensureMemoryToken();
-
       if (naiveMode) {
-        const res = await fetch('/api/process', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(profile),
-        });
+        setRawPiiAttempted(true);
+        const res = await postProcess(profile);
+        setLastHttpStatus(res.status);
         const data = (await res.json()) as { error?: string; violations?: string[] };
         const reason = data.violations?.[0] || data.error || 'raw personal data detected';
         const msg = `The server refused this request (HTTP ${res.status}): ${reason}.`;
         setGateBlocked(true);
         setGateStatus(msg);
+        setNaiveMode(false);
         batch.push({ stage: 'GATE', message: msg });
         appendAudit(batch);
         setMobileTab('result');
@@ -417,19 +432,12 @@ export default function App() {
         tenureBand: minimizedPayload.tenureBand,
       };
 
-      const res = await fetch('/api/process', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(wireBody),
-      });
+      const res = await postProcess(wireBody);
+      setLastHttpStatus(res.status);
 
       if (res.status === 401) {
-        memoryTokenRef.current = null;
-        setMaskedToken(null);
-        setGateStatus('Session token expired — click Check my eligibility again.');
+        setGateStatus('Session refresh failed — please try again.');
+        batch.push({ stage: 'GATE', message: 'HTTP 401 — capability token refresh failed' });
         appendAudit(batch);
         return;
       }
@@ -477,9 +485,7 @@ export default function App() {
       <header className="border-b border-hairline bg-surface/90 backdrop-blur-sm sticky top-0 z-30">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-card bg-forest/10 border border-forest/25 flex items-center justify-center text-forest">
-              <Shield className="w-4 h-4" />
-            </div>
+            <img src="/favicon.svg" alt="DataShadow logo" className="w-8 h-8 rounded-card" />
             <div>
               <span className="font-serif text-lg font-medium tracking-tight text-ink">
                 DataShadow
@@ -536,15 +542,16 @@ export default function App() {
         </div>
       </header>
 
-      {/* Hero + Signature Boundary Visual + 5-Dot Pipeline */}
+      {/* Hero + Signature Boundary Visual + 6-Dot Pipeline */}
       <BoundaryHero
         minimizedPayload={minimizedPayload}
         privacyMode={privacyMode}
         networkState={networkState}
         naiveMode={naiveMode}
         gateBlocked={gateBlocked}
+        hasExecuted={runCount > 0}
         runCount={runCount}
-        policies={policies}
+        stages={executionStages}
       />
 
       {/* Mobile View Switcher */}
@@ -582,7 +589,12 @@ export default function App() {
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-serif text-xl font-medium text-ink">Your information</h2>
+            <div>
+              <h2 className="font-serif text-xl font-medium text-ink">Your information</h2>
+              <p className="text-[11px] text-muted">
+                Synthetic demo data only — no real identity required
+              </p>
+            </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
@@ -751,10 +763,21 @@ export default function App() {
                 <span className="text-muted">Tenure (months)</span>
                 <input
                   type="number"
-                  value={profile.tenureMonths}
-                  onChange={(e) =>
-                    setProfile({ ...profile, tenureMonths: Number(e.target.value) || 12 })
-                  }
+                  min={6}
+                  max={360}
+                  value={profile.tenureMonths === 0 ? '' : profile.tenureMonths}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setProfile({
+                      ...profile,
+                      tenureMonths: raw === '' ? 0 : Math.max(0, Number(raw)),
+                    });
+                  }}
+                  onBlur={() => {
+                    if (profile.tenureMonths < 6) {
+                      setProfile((p) => ({ ...p, tenureMonths: 12 }));
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
                 />
               </label>
@@ -762,8 +785,21 @@ export default function App() {
                 <span className="text-muted">Age</span>
                 <input
                   type="number"
-                  value={profile.age}
-                  onChange={(e) => setProfile({ ...profile, age: Number(e.target.value) || 18 })}
+                  min={18}
+                  max={100}
+                  value={profile.age === 0 ? '' : profile.age}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    setProfile({
+                      ...profile,
+                      age: raw === '' ? 0 : Math.max(0, Number(raw)),
+                    });
+                  }}
+                  onBlur={() => {
+                    if (profile.age < 18) {
+                      setProfile((p) => ({ ...p, age: 18 }));
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-card bg-paper border border-hairline text-ink"
                 />
               </label>
@@ -786,11 +822,16 @@ export default function App() {
 
           {/* Demo Comparison Toggle + Primary CTA */}
           <div className="space-y-3">
-            <label className="flex items-center justify-between p-3 rounded-card border border-hairline bg-surface text-xs cursor-pointer">
+            <label className="flex items-center justify-between p-3 rounded-card border border-hairline bg-surface text-xs cursor-pointer gap-3">
               <div>
-                <div className="font-medium text-ink">Show what a typical site would send</div>
+                <div className="font-medium text-ink flex items-center gap-2 flex-wrap">
+                  <span>Show what a typical site would send</span>
+                  <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-muted">
+                    Synthetic data only
+                  </span>
+                </div>
                 <div className="text-[11px] text-muted">
-                  Demo-only: sends raw profile to verify our 422 Server Gate rejects it
+                  Demo-only: intentionally sends raw synthetic profile to verify our 422 Server Gate rejects it (resets after 1 run)
                 </div>
               </div>
               <input
@@ -816,9 +857,9 @@ export default function App() {
           </div>
         </section>
 
-        {/* RIGHT COLUMN: Reconstructed Offer + Privacy Ledger */}
+        {/* RIGHT COLUMN: Reconstructed Offer + Live Execution + Privacy Ledger */}
         <section
-          className={`md:col-span-6 space-y-5 ${
+          className={`md:col-span-6 md:sticky md:top-20 space-y-5 ${
             mobileTab === 'result' ? 'block' : 'hidden md:block'
           }`}
         >
@@ -830,7 +871,10 @@ export default function App() {
           </div>
 
           {/* Reconstructed Offer Card */}
-          <div className="bg-surface border border-hairline rounded-card p-5 space-y-4">
+          <div
+            aria-live="polite"
+            className="bg-surface border border-hairline rounded-card p-5 space-y-4"
+          >
             {profile.monthlyIncome <= 0 ? (
               <div className="space-y-2 py-2">
                 <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
@@ -893,6 +937,9 @@ export default function App() {
             classifications={classifications}
             policies={policies}
             willTransmitRemote={willTransmitRemote}
+            hasExecuted={runCount > 0}
+            lastHttpStatus={lastHttpStatus}
+            rawPiiAttempted={rawPiiAttempted}
             gateStatus={gateStatus}
             gateBlocked={gateBlocked}
             auditLog={auditLog}
