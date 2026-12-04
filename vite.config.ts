@@ -84,11 +84,11 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'DataShadow Web',
+        name: 'DataShadow — Compute Locally, Share Minimally',
         short_name: 'DataShadow',
         description: 'Zero-Trust Personal Data Architecture',
-        theme_color: '#020617',
-        background_color: '#020617',
+        theme_color: '#FAF8F4',
+        background_color: '#FAF8F4',
         display: 'standalone',
       },
       workbox: {
