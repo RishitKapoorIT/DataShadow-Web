@@ -12,6 +12,7 @@ export type StageOutcome =
 
 export interface ExecutionStage {
   id: string;
+  shortLabel: string;
   title: string;
   subtitle: string;
   outcome: StageOutcome;

@@ -165,8 +165,21 @@ describe('DataShadow Zero-Trust Engine', () => {
     const md = formatReceiptMarkdown(receipt);
 
     expect(receipt.rawPiiIncluded).toBe(false);
-    expect(serialized).not.toContain(profile.email);
-    expect(serialized).not.toContain(profile.pan);
+    const sensitiveTokens = [
+      profile.fullName,
+      profile.email,
+      profile.phone,
+      profile.pan,
+      profile.aadhaarId,
+      profile.cardNumber,
+      String(profile.monthlyIncome),
+      String(profile.existingEmi),
+      String(profile.requestedLoan),
+    ];
+    for (const value of sensitiveTokens) {
+      expect(serialized).not.toContain(value);
+      expect(md).not.toContain(value);
+    }
     expect(md).toContain('DataShadow Privacy Audit Receipt');
   });
 });

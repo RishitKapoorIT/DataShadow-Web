@@ -75,7 +75,7 @@ export function BoundaryHero({
             Compute Locally, Share Minimally.
           </h2>
           <p className="text-sm sm:text-base text-muted leading-relaxed">
-            Your personal details and exact income stay in your browser. Only anonymous ranges reach the server.
+            Your personal details and exact income stay in your browser. Only broad ranges reach the server.
           </p>
         </div>
 
@@ -181,9 +181,9 @@ export function BoundaryHero({
           {stages.map((stage, idx) => (
             <div key={stage.id} className="flex items-center gap-2 min-w-0">
               <span className={`w-2.5 h-2.5 rounded-full shrink-0 border ${dotClass(stage.outcome)}`} />
-              <span className="font-mono text-[10px] tracking-wider text-ink truncate">
+              <span className="font-mono text-[10px] tracking-wider text-ink whitespace-nowrap">
                 <span className="text-muted mr-1">{stage.id}</span>
-                {stage.title.split(' ')[0].toUpperCase()}
+                {stage.shortLabel}
               </span>
               {idx < stages.length - 1 && (
                 <div className="hidden sm:block flex-1 h-px bg-hairline" />

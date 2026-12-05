@@ -5,6 +5,7 @@ import { BoundaryHero } from './components/BoundaryHero';
 import { DevToolsGuideModal } from './components/DevToolsGuideModal';
 import { ExecutionObservatory, type ExecutionStage } from './components/ExecutionObservatory';
 import { InspectorPanel } from './components/InspectorPanel';
+import { IntegrationStudio } from './components/IntegrationStudio';
 import {
   enqueueSyncJob,
   getCachedCohort,
@@ -28,6 +29,7 @@ import type {
 import { useDataShadowWorker } from './engine/useDataShadowWorker';
 
 type MobileTab = 'input' | 'result';
+type AppView = 'demo' | 'studio';
 
 function maskToken(token: string): string {
   if (token.length <= 10) return 'cap_••••';
@@ -45,6 +47,7 @@ export default function App() {
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
   );
   const [naiveMode, setNaiveMode] = useState(false);
+  const [activeView, setActiveView] = useState<AppView>('demo');
   const [mobileTab, setMobileTab] = useState<MobileTab>('input');
   const [guideOpen, setGuideOpen] = useState(false);
   const [archOpen, setArchOpen] = useState(false);
@@ -112,6 +115,7 @@ export default function App() {
     return [
       {
         id: '01',
+        shortLabel: 'SCAN',
         title: 'Sensitive-Data Classification',
         subtitle: `${classifications.length} fields scanned · ${highCount} locked locally`,
         outcome: hasExecuted ? 'LOCAL' : 'READY',
@@ -126,6 +130,7 @@ export default function App() {
       },
       {
         id: '02',
+        shortLabel: 'PLACE',
         title: 'Computation Placement Policy',
         subtitle: `Mode: ${privacyMode === 'max_privacy' ? 'Max Privacy' : 'Balanced'} · ${networkState}`,
         outcome: hasExecuted ? 'LOCAL' : 'READY',
@@ -141,6 +146,7 @@ export default function App() {
       },
       {
         id: '03',
+        shortLabel: 'MINIMIZE',
         title: 'Data Minimization & Widening',
         subtitle: `${metrics.byteReductionPct}% smaller (${metrics.rawBytes}B → ${metrics.minimizedBytes}B)`,
         outcome: hasExecuted ? 'LOCAL' : 'READY',
@@ -157,6 +163,7 @@ export default function App() {
       },
       {
         id: '04',
+        shortLabel: 'GATE',
         title: 'Server Security Gate',
         subtitle: gateBlocked
           ? 'HTTP 422 — Raw personal data rejected'
@@ -184,6 +191,7 @@ export default function App() {
       },
       {
         id: '05',
+        shortLabel: 'COHORT',
         title: 'Cohort Benchmarking',
         subtitle:
           cohortOutcome === 'REMOTE'
@@ -210,6 +218,7 @@ export default function App() {
       },
       {
         id: '06',
+        shortLabel: 'REBUILD',
         title: 'Local Result Reconstruction',
         subtitle:
           reconstructOutcome === 'SKIPPED'
@@ -497,6 +506,39 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Workspace view"
+              className="inline-flex rounded-card border border-hairline bg-paper p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'demo'}
+                onClick={() => setActiveView('demo')}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                  activeView === 'demo'
+                    ? 'bg-surface text-ink shadow-sm'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                Live Demo
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeView === 'studio'}
+                onClick={() => setActiveView('studio')}
+                className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                  activeView === 'studio'
+                    ? 'bg-surface text-ink shadow-sm'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                Integration Studio
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setPrivacyMode((m) => (m === 'balanced' ? 'max_privacy' : 'balanced'))}
@@ -542,6 +584,17 @@ export default function App() {
         </div>
       </header>
 
+      {activeView === 'studio' ? (
+        <IntegrationStudio
+          postProcess={postProcess}
+          cachedCohort={cachedCohort}
+          networkState={networkState}
+          privacyMode={privacyMode}
+          onOpenLiveDemo={() => setActiveView('demo')}
+          onOpenArchitecture={() => setArchOpen(true)}
+        />
+      ) : (
+        <>
       {/* Hero + Signature Boundary Visual + 6-Dot Pipeline */}
       <BoundaryHero
         minimizedPayload={minimizedPayload}
@@ -952,6 +1005,8 @@ export default function App() {
           />
         </section>
       </main>
+        </>
+      )}
 
       {/* Quiet Footer */}
       <footer className="border-t border-hairline bg-surface/60 px-4 sm:px-6 py-4">
