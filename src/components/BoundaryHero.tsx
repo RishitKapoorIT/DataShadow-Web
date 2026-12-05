@@ -11,6 +11,7 @@ interface BoundaryHeroProps {
   hasExecuted: boolean;
   runCount: number;
   stages: ExecutionStage[];
+  onOpenStudio?: () => void;
 }
 
 const LOCAL_CHIPS = [
@@ -54,6 +55,7 @@ export function BoundaryHero({
   hasExecuted,
   runCount,
   stages,
+  onOpenStudio,
 }: BoundaryHeroProps) {
   const transmitsRemote = privacyMode === 'balanced' && networkState === 'online';
   const bandChips = [
@@ -76,6 +78,18 @@ export function BoundaryHero({
           </h2>
           <p className="text-sm sm:text-base text-muted leading-relaxed">
             Your personal details and exact income stay in your browser. Only broad ranges reach the server.
+            {onOpenStudio && (
+              <>
+                {' '}
+                <button
+                  type="button"
+                  onClick={onOpenStudio}
+                  className="font-mono text-xs text-forest hover:underline underline-offset-4 inline-flex items-center gap-1 ml-1"
+                >
+                  See where this fits →
+                </button>
+              </>
+            )}
           </p>
         </div>
 

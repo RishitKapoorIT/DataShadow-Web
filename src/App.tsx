@@ -105,7 +105,9 @@ export default function App() {
       : gateBlocked
       ? 'SKIPPED'
       : cohortPolicy?.execution === 'REMOTE'
-      ? 'REMOTE'
+      ? serverCohort
+        ? 'REMOTE'
+        : 'LOCAL_CACHED'
       : cohortPolicy?.queuedForSync
       ? 'QUEUED'
       : 'LOCAL_CACHED';
@@ -590,6 +592,8 @@ export default function App() {
           cachedCohort={cachedCohort}
           networkState={networkState}
           privacyMode={privacyMode}
+          onChangePrivacyMode={setPrivacyMode}
+          onChangeNetworkState={setNetworkState}
           onOpenLiveDemo={() => setActiveView('demo')}
           onOpenArchitecture={() => setArchOpen(true)}
         />
@@ -605,6 +609,7 @@ export default function App() {
         hasExecuted={runCount > 0}
         runCount={runCount}
         stages={executionStages}
+        onOpenStudio={() => setActiveView('studio')}
       />
 
       {/* Mobile View Switcher */}

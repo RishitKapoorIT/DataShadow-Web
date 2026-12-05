@@ -27,11 +27,17 @@ interface IntegrationStudioProps {
   cachedCohort: CohortBenchmarkResponse;
   networkState: NetworkState;
   privacyMode: PrivacyMode;
+  onChangePrivacyMode: (mode: PrivacyMode) => void;
+  onChangeNetworkState: (state: NetworkState) => void;
   onOpenLiveDemo: () => void;
   onOpenArchitecture: () => void;
 }
 
+type EmbeddedRunStatus = 'COMPLETED' | 'LOCAL_CACHED' | 'FAILED';
+
 interface EmbeddedRunResult {
+  runStatus: EmbeddedRunStatus;
+  willTransmit: boolean;
   httpStatus: number | 'LOCAL_CACHED';
   cohortSource: string;
   cohortId: string;
@@ -108,6 +114,8 @@ export function IntegrationStudio({
   cachedCohort,
   networkState,
   privacyMode,
+  onChangePrivacyMode,
+  onChangeNetworkState,
   onOpenLiveDemo,
   onOpenArchitecture,
 }: IntegrationStudioProps) {
@@ -126,6 +134,7 @@ export function IntegrationStudio({
   async function handleRunEmbedded() {
     setIsRunning(true);
     try {
+      const willTransmit = privacyMode === 'balanced' && networkState === 'online';
       const classifications = classifyProfile(embeddedProfile);
       const policies = evaluateExecutionPolicies(privacyMode, networkState);
       const { payload: minimized } = minimizeProfile(embeddedProfile);
@@ -133,7 +142,7 @@ export function IntegrationStudio({
         embeddedProfile,
         minimized,
         classifications,
-        false
+        willTransmit
       );
 
       const wirePayload = {
@@ -144,9 +153,9 @@ export function IntegrationStudio({
         tenureBand: minimized.tenureBand,
       };
 
-      const willTransmit = privacyMode === 'balanced' && networkState === 'online';
       let cohort: CohortBenchmarkResponse = cachedCohort;
       let httpStatus: number | 'LOCAL_CACHED' = 'LOCAL_CACHED';
+      let runStatus: EmbeddedRunStatus = 'LOCAL_CACHED';
 
       if (willTransmit) {
         try {
@@ -154,19 +163,35 @@ export function IntegrationStudio({
           httpStatus = res.status;
           if (res.ok) {
             cohort = (await res.json()) as CohortBenchmarkResponse;
+            runStatus = 'COMPLETED';
+          } else {
+            runStatus = 'FAILED';
           }
         } catch {
           httpStatus = 'LOCAL_CACHED';
+          runStatus = 'LOCAL_CACHED';
         }
       }
 
       const offer = reconstructOfferLocally(embeddedProfile, cohort);
       const sensitiveBlocked = classifications.filter((c) => c.sensitivity === 'HIGH').length;
       const cohortPolicy = policies.find((p) => p.operation === 'cohort_benchmarking');
+      const gateOutcome =
+        runStatus === 'FAILED' ? 'BLOCKED' : runStatus === 'COMPLETED' ? 'REMOTE' : 'SKIPPED';
+      const cohortOutcome =
+        runStatus === 'FAILED'
+          ? 'SKIPPED'
+          : runStatus === 'COMPLETED'
+          ? 'REMOTE'
+          : cohortPolicy?.queuedForSync
+          ? 'QUEUED'
+          : 'LOCAL_CACHED';
 
       setRunResult({
+        runStatus,
+        willTransmit,
         httpStatus,
-        cohortSource: cohort.source,
+        cohortSource: runStatus === 'COMPLETED' ? cohort.source : 'LOCAL_CACHE',
         cohortId: cohort.cohortId,
         rawBytes: metrics.rawBytes,
         minimizedBytes: metrics.minimizedBytes,
@@ -194,28 +219,37 @@ export function IntegrationStudio({
             outcome: 'LOCAL',
             detail:
               minimized.guardrailsApplied.length > 0
-                ? `${metrics.byteReductionPct}% smaller · ${minimized.guardrailsApplied[0]}`
-                : `${metrics.byteReductionPct}% smaller (${metrics.rawBytes}B -> ${metrics.minimizedBytes}B)`,
+                ? `${metrics.byteReductionPct}% fewer bytes · ${minimized.guardrailsApplied[0]}`
+                : `${metrics.byteReductionPct}% fewer bytes (${metrics.rawBytes}B -> ${metrics.minimizedBytes}B)`,
           },
           {
             id: '04',
             label: 'GATE',
-            outcome: willTransmit ? 'REMOTE' : 'SKIPPED',
-            detail: willTransmit
-              ? `POST /api/process -> HTTP ${httpStatus} (allowlist + PII scan passed)`
-              : 'Skipped — local-only execution',
+            outcome: gateOutcome,
+            detail:
+              runStatus === 'COMPLETED'
+                ? `POST /api/process -> HTTP ${httpStatus} (allowlist + PII scan passed)`
+                : runStatus === 'FAILED'
+                ? `POST /api/process -> HTTP ${httpStatus} (gate rejected or failed)`
+                : 'Skipped — local-only execution (0B sent)',
           },
           {
             id: '05',
             label: 'COHORT',
-            outcome: willTransmit && httpStatus === 200 ? 'REMOTE' : 'LOCAL_CACHED',
-            detail: `Cohort ${cohort.cohortId} (${cohort.baseAprMin}%–${cohort.baseAprMax}% APR)`,
+            outcome: cohortOutcome,
+            detail:
+              runStatus === 'FAILED'
+                ? 'Skipped remote cohort; local fallback baseline available'
+                : `Cohort ${cohort.cohortId} (${cohort.baseAprMin}%–${cohort.baseAprMax}% APR)`,
           },
           {
             id: '06',
             label: 'REBUILD',
-            outcome: 'LOCAL',
-            detail: `Joined locally -> ₹${offer.personalizedMaxLoan.toLocaleString('en-IN')} at ~${offer.estimatedApr}% APR`,
+            outcome: runStatus === 'FAILED' ? 'SKIPPED' : 'LOCAL',
+            detail:
+              runStatus === 'FAILED'
+                ? 'Skipped until gate succeeds'
+                : `Joined locally -> ₹${offer.personalizedMaxLoan.toLocaleString('en-IN')} at ~${offer.estimatedApr}% APR`,
           },
         ],
       });
@@ -279,7 +313,7 @@ export function IntegrationStudio({
                 gate.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => selectPreset(0)}
@@ -302,6 +336,50 @@ export function IntegrationStudio({
               >
                 Rare Outlier (Widening)
               </button>
+              <div className="inline-flex rounded-card border border-hairline bg-paper p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangePrivacyMode('balanced');
+                    onChangeNetworkState('online');
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] font-medium transition ${
+                    privacyMode === 'balanced' && networkState === 'online'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Balanced
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangePrivacyMode('max_privacy');
+                    onChangeNetworkState('online');
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] font-medium transition ${
+                    privacyMode === 'max_privacy'
+                      ? 'bg-surface text-forest shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Max Privacy
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangePrivacyMode('balanced');
+                    onChangeNetworkState('offline');
+                  }}
+                  className={`px-2 py-1 rounded text-[11px] font-medium transition ${
+                    networkState === 'offline'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  Offline
+                </button>
+              </div>
             </div>
           </div>
 
@@ -424,11 +502,23 @@ export function IntegrationStudio({
                 <div className="text-sm font-semibold text-ink">
                   Privacy Boundary Outcome
                 </div>
-                {runResult ? (
-                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-forest/30 bg-forest/5 text-forest inline-flex items-center gap-1">
+                {isRunning ? (
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-clay/30 bg-clay/5 text-clay">
+                    PROCESSING...
+                  </span>
+                ) : runResult ? (
+                  <span
+                    className={`font-mono text-[10px] px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+                      runResult.runStatus === 'FAILED'
+                        ? 'border-crimson/40 bg-crimson/5 text-crimson'
+                        : 'border-forest/30 bg-forest/5 text-forest'
+                    }`}
+                  >
                     <CheckCircle2 className="w-3 h-3" />
-                    {runResult.httpStatus === 'LOCAL_CACHED'
+                    {runResult.runStatus === 'LOCAL_CACHED'
                       ? 'LOCAL_CACHED · 0B sent'
+                      : runResult.runStatus === 'FAILED'
+                      ? `HTTP ${runResult.httpStatus} · Request rejected`
                       : `HTTP ${runResult.httpStatus} · 0 raw PII`}
                   </span>
                 ) : (
@@ -459,11 +549,16 @@ export function IntegrationStudio({
                         Acme Backend Received
                       </div>
                       <div className="font-serif text-xl font-medium text-ink">
-                        5 bands ({runResult.minimizedBytes}B)
+                        {runResult.runStatus === 'COMPLETED'
+                          ? `5 bands (${runResult.minimizedBytes}B)`
+                          : runResult.runStatus === 'FAILED'
+                          ? `Rejected (HTTP ${runResult.httpStatus})`
+                          : 'Nothing sent (0B)'}
                       </div>
                       <div className="text-xs text-muted">
-                        {runResult.byteReductionPct}% smaller · {runResult.sensitiveBlocked} PII
-                        fields blocked
+                        {runResult.runStatus === 'COMPLETED'
+                          ? `${runResult.byteReductionPct}% fewer bytes than local payload · ${runResult.sensitiveBlocked} PII fields blocked`
+                          : `Calculated from cached cohort (${runResult.cohortId}) · ${runResult.sensitiveBlocked} PII fields kept local`}
                       </div>
                     </div>
                   </div>
@@ -479,7 +574,9 @@ export function IntegrationStudio({
 
                   <div className="rounded-card border border-hairline bg-paper p-3">
                     <div className="font-mono text-[10px] uppercase text-muted mb-1.5">
-                      Exact Payload Sent to /api/process
+                      {runResult.runStatus === 'COMPLETED'
+                        ? 'Exact Payload Sent to /api/process'
+                        : 'Prepared Minimized Payload (Not Transmitted)'}
                     </div>
                     <pre className="font-mono text-[11px] text-ink overflow-x-auto">
                       {JSON.stringify(runResult.wirePayload, null, 2)}
@@ -652,6 +749,59 @@ export function IntegrationStudio({
               <div key={box.step} className="bg-surface border border-hairline rounded-card p-4 space-y-1.5">
                 <div className="font-mono text-[11px] font-medium text-ink">{box.step}</div>
                 <p className="text-xs text-muted leading-relaxed">{box.desc}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="bg-surface border border-hairline rounded-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] font-medium text-ink">
+                  Traditional Application
+                </span>
+                <span className="font-mono text-[10px] text-muted">Illustrative comparison</span>
+              </div>
+              <p className="text-xs text-muted leading-relaxed">
+                Full profile and exact financial numbers are sent to the backend (`name`, `email`,
+                `phone`, `PAN`, `income`, `EMI`, `requestedLoan`).
+              </p>
+            </div>
+            <div className="bg-surface border border-forest/30 rounded-card p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] font-medium text-forest">
+                  With DataShadow
+                </span>
+                <span className="font-mono text-[10px] text-forest">Implemented reference flow</span>
+              </div>
+              <p className="text-xs text-muted leading-relaxed">
+                Only 5 generalized fields reach `/api/process` (`ageBand`, `incomeBand`, `cityTier`,
+                `dtiBucket`, `tenureBand`).
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {[
+              {
+                label: 'Host App Provides',
+                text: 'Form state, synthetic/user input, and a callback to render the local offer.',
+              },
+              {
+                label: 'DataShadow Processes',
+                text: 'Web Worker PII scan, policy routing, band generalization, and local rebuild.',
+              },
+              {
+                label: 'Backend Enforces',
+                text: 'Capability token check, 16KB cap, allowlist validation, and 422 PII reject.',
+              },
+              {
+                label: 'Host App Receives',
+                text: 'Reconstructed result in browser while backend stores zero raw PII.',
+              },
+            ].map((item) => (
+              <div key={item.label} className="bg-paper border border-hairline rounded-card p-3 space-y-1">
+                <div className="font-mono text-[10px] uppercase text-clay">{item.label}</div>
+                <p className="text-xs text-ink leading-relaxed">{item.text}</p>
               </div>
             ))}
           </div>

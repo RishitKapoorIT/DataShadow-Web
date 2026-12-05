@@ -182,4 +182,23 @@ describe('DataShadow Zero-Trust Engine', () => {
     }
     expect(md).toContain('DataShadow Privacy Audit Receipt');
   });
+
+  it('computes consistent non-zero wire metrics when transmitted and 0B when local-only', () => {
+    for (const preset of [DEMO_PRESETS[0], DEMO_PRESETS[2]]) {
+      const classified = classifyProfile(preset.profile);
+      const { payload } = minimizeProfile(preset.profile);
+
+      const remoteMetrics = computeMinimizationMetrics(preset.profile, payload, classified, true);
+      expect(remoteMetrics.fieldsTransmitted).toBe(5);
+      expect(remoteMetrics.minimizedBytes).toBeGreaterThan(50);
+      expect(remoteMetrics.minimizedBytes).toBeLessThan(remoteMetrics.rawBytes);
+      expect(remoteMetrics.byteReductionPct).toBeGreaterThan(40);
+      expect(remoteMetrics.byteReductionPct).toBeLessThan(95);
+
+      const localMetrics = computeMinimizationMetrics(preset.profile, payload, classified, false);
+      expect(localMetrics.fieldsTransmitted).toBe(0);
+      expect(localMetrics.minimizedBytes).toBe(0);
+      expect(localMetrics.byteReductionPct).toBe(100);
+    }
+  });
 });
