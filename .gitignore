@@ -6,5 +6,7 @@ dist
 .vercel
 *.log
 .DS_Store
+docs/PLAN.md
+docs/FIX.md
 
 .vercel
