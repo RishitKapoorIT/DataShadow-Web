@@ -1,7 +1,15 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
-import { issueCapabilityToken, scoreCohort, validateMinimizedPayload, verifyCapabilityToken } from './api/_lib';
+import {
+  getCatalogRecommendations,
+  isWithinPayloadLimit,
+  issueCapabilityToken,
+  scoreCohort,
+  validateEcommercePayload,
+  validateMinimizedPayload,
+  verifyCapabilityToken,
+} from './api/_lib';
 
 function localZeroTrustApiPlugin(): Plugin {
   return {
@@ -29,7 +37,9 @@ function localZeroTrustApiPlugin(): Plugin {
           return;
         }
 
-        if (url === '/process' && req.method === 'POST') {
+        const handlePostJson = (
+          onValidBody: (body: unknown) => void
+        ) => {
           let raw = '';
           req.on('data', (chunk) => {
             raw += chunk;
@@ -47,6 +57,16 @@ function localZeroTrustApiPlugin(): Plugin {
               sendJson(400, { error: 'Invalid JSON body' });
               return;
             }
+            if (!isWithinPayloadLimit(body)) {
+              sendJson(413, { error: 'Payload exceeds 16KB limit' });
+              return;
+            }
+            onValidBody(body);
+          });
+        };
+
+        if (url === '/process' && req.method === 'POST') {
+          handlePostJson((body) => {
             const gate = validateMinimizedPayload(body);
             if (!gate.ok) {
               sendJson(422, {
@@ -65,6 +85,26 @@ function localZeroTrustApiPlugin(): Plugin {
                   dtiBucket: string;
                   tenureBand: string;
                 }
+              )
+            );
+          });
+          return;
+        }
+
+        if (url === '/recommend' && req.method === 'POST') {
+          handlePostJson((body) => {
+            const gate = validateEcommercePayload(body);
+            if (!gate.ok) {
+              sendJson(422, {
+                error: 'Zero-Trust Server Gate rejected raw search/cart/PII payload',
+                violations: gate.violations,
+              });
+              return;
+            }
+            sendJson(
+              200,
+              getCatalogRecommendations(
+                body as { categoryAffinity: string; priceTierBand: string }
               )
             );
           });

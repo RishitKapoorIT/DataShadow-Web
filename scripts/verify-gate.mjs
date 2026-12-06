@@ -64,6 +64,24 @@ async function main() {
   });
   await assertStatus('POST /api/process (minimized payload)', okRes.status, 200);
 
+  const ecomPiiRes = await fetch(`${baseUrl}/api/recommend`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      categoryAffinity: 'electronics',
+      priceTierBand: 'mid',
+      recentSearches: ['keyboard', 'leak@example.test'],
+    }),
+  });
+  await assertStatus('POST /api/recommend (raw search/PII blocked)', ecomPiiRes.status, 422);
+
+  const ecomOkRes = await fetch(`${baseUrl}/api/recommend`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ categoryAffinity: 'electronics', priceTierBand: 'mid' }),
+  });
+  await assertStatus('POST /api/recommend (minimized 2 bands)', ecomOkRes.status, 200);
+
   console.log('All gate checks passed.');
 }
 

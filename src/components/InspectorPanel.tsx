@@ -150,19 +150,27 @@ export function InspectorPanel({
         <div className="grid grid-cols-3 gap-3 border-y border-hairline py-3.5">
           <div>
             <div className="font-serif text-2xl sm:text-3xl font-medium text-ink">
-              {metrics.fieldsTransmitted}
+              {rawPiiAttempted && gateBlocked ? metrics.totalFields : metrics.fieldsTransmitted}
               <span className="text-base text-muted">/{metrics.totalFields}</span>
             </div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-              {hasExecuted && willTransmitRemote ? 'Fields transmitted' : 'Fields prepared'}
+              {rawPiiAttempted && gateBlocked
+                ? 'Fields attempted (0 accepted)'
+                : hasExecuted && willTransmitRemote
+                ? 'Fields transmitted'
+                : 'Fields prepared'}
             </div>
           </div>
           <div>
-            <div className="font-serif text-2xl sm:text-3xl font-medium text-forest">
-              {metrics.byteReductionPct}%
+            <div
+              className={`font-serif text-2xl sm:text-3xl font-medium ${
+                rawPiiAttempted && gateBlocked ? 'text-crimson' : 'text-forest'
+              }`}
+            >
+              {rawPiiAttempted && gateBlocked ? '0%' : `${metrics.byteReductionPct}%`}
             </div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-              Fewer bytes
+              {rawPiiAttempted && gateBlocked ? 'Fewer bytes attempted' : 'Fewer bytes'}
             </div>
           </div>
           <div>
@@ -171,10 +179,14 @@ export function InspectorPanel({
                 gateBlocked ? 'text-crimson' : 'text-ink'
               }`}
             >
-              {gateBlocked ? '0' : '0'}
+              0
             </div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-muted">
-              {rawPiiAttempted ? 'Raw PII accepted' : 'Raw PII sent'}
+              {rawPiiAttempted && gateBlocked
+                ? `Raw PII accepted (${metrics.sensitiveFieldsBlocked} blocked)`
+                : rawPiiAttempted
+                ? 'Raw PII accepted'
+                : 'Raw PII sent'}
             </div>
           </div>
         </div>
@@ -183,7 +195,9 @@ export function InspectorPanel({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
           <div className="space-y-2">
             <div className="font-mono text-[10px] uppercase tracking-wider text-clay">
-              {willTransmitRemote
+              {rawPiiAttempted && gateBlocked
+                ? `Attempted raw test (${lastHttpStatus ?? 422} Rejected)`
+                : willTransmitRemote
                 ? hasExecuted
                   ? 'Shared with server'
                   : 'Prepared for server'

@@ -1,14 +1,22 @@
 import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  getCatalogRecommendations,
   isWithinPayloadLimit,
   issueCapabilityToken,
   scoreCohort,
+  validateEcommercePayload,
   validateMinimizedPayload,
   verifyCapabilityToken,
 } from '../../../api/_lib';
 import { buildPrivacyReceipt, formatReceiptMarkdown } from '../auditExport';
 import { classifyProfile, isValidLuhn, isValidVerhoeff } from '../classifier';
+import {
+  classifyEcommerceProfile,
+  ECOMMERCE_PRESETS,
+  minimizeEcommerceProfile,
+  reconstructRecommendationsLocally,
+} from '../ecommerce';
 import { computeMinimizationMetrics, minimizeProfile } from '../minimizer';
 import { evaluateExecutionPolicies } from '../policyEngine';
 import { DEMO_PRESETS, FALLBACK_COHORT_BASELINE } from '../presets';
@@ -200,5 +208,34 @@ describe('DataShadow Zero-Trust Engine', () => {
       expect(localMetrics.minimizedBytes).toBe(0);
       expect(localMetrics.byteReductionPct).toBe(100);
     }
+  });
+
+  it('minimizes e-commerce profile, enforces 422 gate, and re-ranks locally by budget', () => {
+    const profile = {
+      ...ECOMMERCE_PRESETS[0].profile,
+      recentSearches: ['keyboard', 'test@example.com'],
+    };
+    const classified = classifyEcommerceProfile(profile);
+    expect(classified.flaggedPatterns.length).toBeGreaterThan(0);
+
+    const min = minimizeEcommerceProfile(profile, true);
+    expect(min.wirePayload).toEqual({ categoryAffinity: 'electronics', priceTierBand: 'mid' });
+    expect(min.minimizedBytes).toBeGreaterThan(20);
+    expect(min.byteReductionPct).toBeGreaterThan(50);
+
+    // 422 gate rejects raw search history or PII
+    expect(
+      validateEcommercePayload({
+        ...min.wirePayload,
+        recentSearches: profile.recentSearches,
+      }).ok
+    ).toBe(false);
+    expect(validateEcommercePayload(min.wirePayload).ok).toBe(true);
+
+    const catalog = getCatalogRecommendations(min.wirePayload);
+    const ranked = reconstructRecommendationsLocally(profile, catalog);
+    expect(ranked.length).toBeGreaterThan(0);
+    expect(ranked[0].withinBudget).toBe(true);
+    expect(ranked[0].priceInr).toBeLessThanOrEqual(profile.maxBudgetInr);
   });
 });

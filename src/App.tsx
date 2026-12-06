@@ -276,10 +276,14 @@ export default function App() {
     return token;
   }, []);
 
-  const postProcess = useCallback(
-    async (body: unknown, retry = true): Promise<Response> => {
+  const postEndpoint = useCallback(
+    async (
+      endpoint: '/api/process' | '/api/recommend',
+      body: unknown,
+      retry = true
+    ): Promise<Response> => {
       const token = await ensureMemoryToken();
-      const res = await fetch('/api/process', {
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -290,11 +294,16 @@ export default function App() {
       if (res.status === 401 && retry) {
         memoryTokenRef.current = null;
         setMaskedToken(null);
-        return postProcess(body, false);
+        return postEndpoint(endpoint, body, false);
       }
       return res;
     },
     [ensureMemoryToken]
+  );
+
+  const postProcess = useCallback(
+    (body: unknown, retry = true) => postEndpoint('/api/process', body, retry),
+    [postEndpoint]
   );
 
   const flushOfflineQueue = useCallback(async () => {
@@ -588,7 +597,7 @@ export default function App() {
 
       {activeView === 'studio' ? (
         <IntegrationStudio
-          postProcess={postProcess}
+          postEndpoint={postEndpoint}
           cachedCohort={cachedCohort}
           networkState={networkState}
           privacyMode={privacyMode}

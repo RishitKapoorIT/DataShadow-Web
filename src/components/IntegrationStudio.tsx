@@ -9,8 +9,19 @@ import {
   Lock,
   Play,
   ShieldCheck,
+  ShoppingBag,
 } from 'lucide-react';
 import { classifyProfile } from '../engine/classifier';
+import {
+  classifyEcommerceProfile,
+  ECOMMERCE_PRESETS,
+  FALLBACK_CATALOG_ITEMS,
+  minimizeEcommerceProfile,
+  reconstructRecommendationsLocally,
+  type EcommerceLocalProfile,
+  type RankedRecommendation,
+  type RecommendResponse,
+} from '../engine/ecommerce';
 import { computeMinimizationMetrics, minimizeProfile } from '../engine/minimizer';
 import { evaluateExecutionPolicies } from '../engine/policyEngine';
 import { DEMO_PRESETS } from '../engine/presets';
@@ -23,7 +34,11 @@ import type {
 } from '../engine/types';
 
 interface IntegrationStudioProps {
-  postProcess: (body: unknown, retry?: boolean) => Promise<Response>;
+  postEndpoint: (
+    endpoint: '/api/process' | '/api/recommend',
+    body: unknown,
+    retry?: boolean
+  ) => Promise<Response>;
   cachedCohort: CohortBenchmarkResponse;
   networkState: NetworkState;
   privacyMode: PrivacyMode;
@@ -33,7 +48,22 @@ interface IntegrationStudioProps {
   onOpenArchitecture: () => void;
 }
 
+type EmbeddedScenario = 'loan' | 'ecommerce';
 type EmbeddedRunStatus = 'COMPLETED' | 'LOCAL_CACHED' | 'FAILED';
+
+interface EcommerceRunResult {
+  runStatus: EmbeddedRunStatus;
+  httpStatus: number | 'LOCAL_CACHED';
+  bandId: string;
+  rawBytes: number;
+  minimizedBytes: number;
+  byteReductionPct: number;
+  sensitiveBlocked: number;
+  flaggedPatterns: string[];
+  wirePayload: { categoryAffinity: string; priceTierBand: string };
+  rankedItems: RankedRecommendation[];
+  trace: Array<{ id: string; label: string; outcome: string; detail: string }>;
+}
 
 interface EmbeddedRunResult {
   runStatus: EmbeddedRunStatus;
@@ -71,10 +101,10 @@ const USE_CASES = [
     id: '02',
     domain: 'E-Commerce',
     feature: 'Privacy-preserving product personalization',
-    status: 'Illustrative Concept — Not Implemented' as const,
-    staysLocal: 'Full browsing history, search queries, cart contents, saved addresses',
-    serverReceives: 'Broad category affinities & price-tier band (e.g. electronics-mid)',
-    reconstructed: 'Ranked recommendations merged with local wishlist & budget rules',
+    status: 'Working Reference Demo' as const,
+    staysLocal: 'Full browsing history, search queries, cart contents, saved addresses, exact budget',
+    serverReceives: '2 generalized bands (categoryAffinity, priceTierBand)',
+    reconstructed: 'Ranked recommendations merged with local wishlist & exact budget in browser',
   },
   {
     id: '03',
@@ -110,7 +140,7 @@ export function AcmeLoanWidget() {
 }`;
 
 export function IntegrationStudio({
-  postProcess,
+  postEndpoint,
   cachedCohort,
   networkState,
   privacyMode,
@@ -119,16 +149,142 @@ export function IntegrationStudio({
   onOpenLiveDemo,
   onOpenArchitecture,
 }: IntegrationStudioProps) {
+  const [scenario, setScenario] = useState<EmbeddedScenario>('loan');
   const [presetIdx, setPresetIdx] = useState<0 | 2>(0);
   const [embeddedProfile, setEmbeddedProfile] = useState<ApplicantProfile>(DEMO_PRESETS[0].profile);
+  const [ecomPresetIdx, setEcomPresetIdx] = useState<0 | 1>(0);
+  const [ecomProfile, setEcomProfile] = useState<EcommerceLocalProfile>(ECOMMERCE_PRESETS[0].profile);
   const [isRunning, setIsRunning] = useState(false);
   const [traceOpen, setTraceOpen] = useState(false);
   const [runResult, setRunResult] = useState<EmbeddedRunResult | null>(null);
+  const [ecomResult, setEcomResult] = useState<EcommerceRunResult | null>(null);
 
   function selectPreset(idx: 0 | 2) {
     setPresetIdx(idx);
     setEmbeddedProfile(DEMO_PRESETS[idx].profile);
     setRunResult(null);
+  }
+
+  function selectEcomPreset(idx: 0 | 1) {
+    setEcomPresetIdx(idx);
+    setEcomProfile(ECOMMERCE_PRESETS[idx].profile);
+    setEcomResult(null);
+  }
+
+  async function handleRunEcommerce() {
+    setIsRunning(true);
+    try {
+      const willTransmit = privacyMode === 'balanced' && networkState === 'online';
+      const classified = classifyEcommerceProfile(ecomProfile);
+      const policies = evaluateExecutionPolicies(privacyMode, networkState);
+      const minResult = minimizeEcommerceProfile(ecomProfile, willTransmit);
+
+      let response: RecommendResponse = {
+        bandId: `${minResult.wirePayload.categoryAffinity}:${minResult.wirePayload.priceTierBand}`,
+        items: FALLBACK_CATALOG_ITEMS.filter(
+          (i) => i.category === minResult.wirePayload.categoryAffinity
+        ),
+        source: 'LOCAL_CACHE',
+      };
+      let httpStatus: number | 'LOCAL_CACHED' = 'LOCAL_CACHED';
+      let runStatus: EmbeddedRunStatus = 'LOCAL_CACHED';
+
+      if (willTransmit) {
+        try {
+          const res = await postEndpoint('/api/recommend', minResult.wirePayload);
+          httpStatus = res.status;
+          if (res.ok) {
+            response = (await res.json()) as RecommendResponse;
+            runStatus = 'COMPLETED';
+          } else {
+            runStatus = 'FAILED';
+          }
+        } catch {
+          httpStatus = 'LOCAL_CACHED';
+          runStatus = 'LOCAL_CACHED';
+        }
+      }
+
+      const rankedItems = reconstructRecommendationsLocally(ecomProfile, response);
+      const cohortPolicy = policies.find((p) => p.operation === 'cohort_benchmarking');
+      const gateOutcome =
+        runStatus === 'FAILED' ? 'BLOCKED' : runStatus === 'COMPLETED' ? 'REMOTE' : 'SKIPPED';
+      const catalogOutcome =
+        runStatus === 'FAILED'
+          ? 'SKIPPED'
+          : runStatus === 'COMPLETED'
+          ? 'REMOTE'
+          : cohortPolicy?.queuedForSync
+          ? 'QUEUED'
+          : 'LOCAL_CACHED';
+
+      setEcomResult({
+        runStatus,
+        httpStatus,
+        bandId: response.bandId,
+        rawBytes: minResult.rawBytes,
+        minimizedBytes: minResult.minimizedBytes,
+        byteReductionPct: minResult.byteReductionPct,
+        sensitiveBlocked: classified.sensitiveCount,
+        flaggedPatterns: classified.flaggedPatterns,
+        wirePayload: minResult.wirePayload,
+        rankedItems,
+        trace: [
+          {
+            id: '01',
+            label: 'SCAN',
+            outcome: 'LOCAL',
+            detail:
+              classified.flaggedPatterns.length > 0
+                ? `${classified.totalFields} local fields scanned (${classified.flaggedPatterns[0]} caught in search/address)`
+                : `${classified.totalFields} local fields (searches, cart, wishlist, budget, address) locked locally`,
+          },
+          {
+            id: '02',
+            label: 'PLACE',
+            outcome: 'LOCAL',
+            detail: `Policy: ${privacyMode} · ${networkState} -> catalog ${cohortPolicy?.execution ?? 'LOCAL_CACHED'}`,
+          },
+          {
+            id: '03',
+            label: 'MINIMIZE',
+            outcome: 'LOCAL',
+            detail: `${minResult.byteReductionPct}% fewer bytes (${minResult.rawBytes}B -> ${minResult.minimizedBytes}B) into 2 bands`,
+          },
+          {
+            id: '04',
+            label: 'GATE',
+            outcome: gateOutcome,
+            detail:
+              runStatus === 'COMPLETED'
+                ? `POST /api/recommend -> HTTP ${httpStatus} (allowlist + PII scan passed)`
+                : runStatus === 'FAILED'
+                ? `POST /api/recommend -> HTTP ${httpStatus} (gate rejected or failed)`
+                : 'Skipped — local-only execution (0B sent)',
+          },
+          {
+            id: '05',
+            label: 'CATALOG',
+            outcome: catalogOutcome,
+            detail:
+              runStatus === 'FAILED'
+                ? 'Skipped remote catalog'
+                : `Returned ${response.items.length} generalized items for ${response.bandId}`,
+          },
+          {
+            id: '06',
+            label: 'REBUILD',
+            outcome: runStatus === 'FAILED' ? 'SKIPPED' : 'LOCAL',
+            detail:
+              runStatus === 'FAILED'
+                ? 'Skipped until gate succeeds'
+                : `Filtered & ranked ${rankedItems.length} items locally against ₹${ecomProfile.maxBudgetInr.toLocaleString('en-IN')} budget`,
+          },
+        ],
+      });
+    } finally {
+      setIsRunning(false);
+    }
   }
 
   async function handleRunEmbedded() {
@@ -159,7 +315,7 @@ export function IntegrationStudio({
 
       if (willTransmit) {
         try {
-          const res = await postProcess(wirePayload);
+          const res = await postEndpoint('/api/process', wirePayload);
           httpStatus = res.status;
           if (res.ok) {
             cohort = (await res.json()) as CohortBenchmarkResponse;
@@ -298,7 +454,7 @@ export function IntegrationStudio({
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-7 space-y-10">
         {/* 1. Interactive Integration Playground */}
-        <section className="space-y-4">
+        <section id="integration-playground" className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="font-mono text-[11px] uppercase tracking-wider text-clay">
@@ -308,34 +464,103 @@ export function IntegrationStudio({
                 See DataShadow inside an existing company&apos;s profile flow
               </h3>
               <p className="text-xs text-muted mt-0.5">
-                Mock host app (&ldquo;Acme Finance&rdquo;) wired directly to DataShadow&apos;s real
-                Web Worker classifier, minimizer, and <code className="font-mono">/api/process</code>{' '}
-                gate.
+                {scenario === 'loan' ? (
+                  <>
+                    Mock host app (&ldquo;Acme Finance&rdquo;) wired directly to DataShadow&apos;s
+                    real classifier, minimizer, and{' '}
+                    <code className="font-mono">/api/process</code> gate.
+                  </>
+                ) : (
+                  <>
+                    Mock host app (&ldquo;NovaMart&rdquo;) wired directly to DataShadow&apos;s
+                    e-commerce minimizer, <code className="font-mono">/api/recommend</code> gate,
+                    and local budget re-ranker.
+                  </>
+                )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => selectPreset(0)}
-                className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
-                  presetIdx === 0
-                    ? 'border-ink bg-ink text-surface'
-                    : 'border-hairline bg-surface text-ink hover:bg-paper'
-                }`}
-              >
-                Standard Profile
-              </button>
-              <button
-                type="button"
-                onClick={() => selectPreset(2)}
-                className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
-                  presetIdx === 2
-                    ? 'border-ink bg-ink text-surface'
-                    : 'border-hairline bg-surface text-ink hover:bg-paper'
-                }`}
-              >
-                Rare Outlier (Widening)
-              </button>
+              <div className="inline-flex rounded-card border border-hairline bg-paper p-0.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScenario('loan');
+                    setTraceOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                    scenario === 'loan'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  01 · Acme Finance
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScenario('ecommerce');
+                    setTraceOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                    scenario === 'ecommerce'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  02 · NovaMart (E-Commerce)
+                </button>
+              </div>
+              {scenario === 'loan' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => selectPreset(0)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      presetIdx === 0
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Standard Profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectPreset(2)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      presetIdx === 2
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Rare Outlier (Widening)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => selectEcomPreset(0)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      ecomPresetIdx === 0
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Desk &amp; Audio
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectEcomPreset(1)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      ecomPresetIdx === 1
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Home Fitness
+                  </button>
+                </>
+              )}
               <div className="inline-flex rounded-card border border-hairline bg-paper p-0.5">
                 <button
                   type="button"
@@ -383,6 +608,266 @@ export function IntegrationStudio({
             </div>
           </div>
 
+          {scenario === 'ecommerce' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: NovaMart Host Shell */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded bg-paper border border-hairline flex items-center justify-center">
+                      <ShoppingBag className="w-4 h-4 text-ink" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-ink">
+                        NovaMart · Personalized Storefront
+                      </div>
+                      <div className="font-mono text-[10px] text-muted">
+                        Host E-Commerce Shell · Synthetic Demo Data
+                      </div>
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-forest/30 bg-forest/5 text-forest inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />
+                    DataShadow Active
+                  </span>
+                </div>
+
+                <label className="block text-xs">
+                  <span className="font-mono text-[10px] uppercase text-muted">
+                    Recent Searches (Local Only — comma-separated)
+                  </span>
+                  <input
+                    type="text"
+                    value={ecomProfile.recentSearches.join(', ')}
+                    onChange={(e) =>
+                      setEcomProfile((p) => ({
+                        ...p,
+                        recentSearches: e.target.value
+                          .split(',')
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      }))
+                    }
+                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Exact Max Budget (₹ · Local Only)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={ecomProfile.maxBudgetInr}
+                      onChange={(e) =>
+                        setEcomProfile((p) => ({
+                          ...p,
+                          maxBudgetInr: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Delivery Address (Local Only)
+                    </span>
+                    <input
+                      type="text"
+                      value={ecomProfile.deliveryPinOrAddress}
+                      onChange={(e) =>
+                        setEcomProfile((p) => ({
+                          ...p,
+                          deliveryPinOrAddress: e.target.value,
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                </div>
+
+                <div className="p-2.5 rounded-card bg-paper border border-hairline text-xs space-y-1">
+                  <div className="font-mono text-[10px] uppercase text-muted">
+                    Local Cart &amp; Wishlist Tags (Never Transmitted)
+                  </div>
+                  <div className="text-ink">
+                    Cart: {ecomProfile.cartItems.join(', ') || 'Empty'} · Wishlist:{' '}
+                    {ecomProfile.wishlistTags.join(', ')}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="font-mono text-[11px] text-muted inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-forest" />
+                    Searches, cart &amp; address stay local
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunEcommerce()}
+                    disabled={isRunning}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-card text-xs font-medium bg-forest text-surface hover:bg-forest/90 disabled:opacity-60 transition"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {isRunning ? 'Running...' : 'Run Embedded Check'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: NovaMart Privacy Boundary Outcome */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="text-sm font-semibold text-ink">Privacy Boundary Outcome</div>
+                  {isRunning ? (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-clay/30 bg-clay/5 text-clay">
+                      PROCESSING...
+                    </span>
+                  ) : ecomResult ? (
+                    <span
+                      className={`font-mono text-[10px] px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+                        ecomResult.runStatus === 'FAILED'
+                          ? 'border-crimson/40 bg-crimson/5 text-crimson'
+                          : 'border-forest/30 bg-forest/5 text-forest'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      {ecomResult.runStatus === 'LOCAL_CACHED'
+                        ? 'LOCAL_CACHED · 0B sent'
+                        : ecomResult.runStatus === 'FAILED'
+                        ? `HTTP ${ecomResult.httpStatus} · Request rejected`
+                        : `HTTP ${ecomResult.httpStatus} · 0 raw PII`}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-hairline bg-paper text-muted">
+                      Ready to execute
+                    </span>
+                  )}
+                </div>
+
+                {ecomResult ? (
+                  <div className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-card border border-forest/25 bg-forest/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-forest">
+                          NovaMart Browser UI (Local Rank)
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          {ecomResult.rankedItems.filter((i) => i.withinBudget).length} in-budget
+                          picks
+                        </div>
+                        <div className="text-xs text-muted">
+                          Re-ranked locally using ₹
+                          {ecomProfile.maxBudgetInr.toLocaleString('en-IN')} budget &amp; wishlist
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-card border border-clay/30 bg-clay/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-clay">
+                          NovaMart Backend Received
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          {ecomResult.runStatus === 'COMPLETED'
+                            ? `2 bands (${ecomResult.minimizedBytes}B)`
+                            : ecomResult.runStatus === 'FAILED'
+                            ? `Rejected (HTTP ${ecomResult.httpStatus})`
+                            : 'Nothing sent (0B)'}
+                        </div>
+                        <div className="text-xs text-muted">
+                          {ecomResult.runStatus === 'COMPLETED'
+                            ? `${ecomResult.byteReductionPct}% fewer bytes · ${ecomResult.sensitiveBlocked} local fields blocked`
+                            : `Served from local fallback · ${ecomResult.sensitiveBlocked} fields kept local`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="font-mono text-[10px] uppercase text-muted">
+                        Locally Reconstructed Recommendations
+                      </div>
+                      {ecomResult.rankedItems.slice(0, 3).map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-card border border-hairline bg-paper flex items-start justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="font-medium text-ink">{item.title}</div>
+                            <div className="text-muted text-[11px]">{item.matchReason}</div>
+                          </div>
+                          <span
+                            className={`font-mono text-[11px] shrink-0 ${
+                              item.withinBudget ? 'text-forest' : 'text-clay'
+                            }`}
+                          >
+                            ₹{item.priceInr.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="rounded-card border border-hairline bg-paper p-3">
+                      <div className="font-mono text-[10px] uppercase text-muted mb-1.5">
+                        {ecomResult.runStatus === 'COMPLETED'
+                          ? 'Exact Payload Sent to /api/recommend'
+                          : 'Prepared Minimized Payload (Not Transmitted)'}
+                      </div>
+                      <pre className="font-mono text-[11px] text-ink overflow-x-auto">
+                        {JSON.stringify(ecomResult.wirePayload, null, 2)}
+                      </pre>
+                    </div>
+
+                    <div className="border border-hairline rounded-card">
+                      <button
+                        type="button"
+                        onClick={() => setTraceOpen((o) => !o)}
+                        className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-ink hover:bg-paper/70 transition"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {traceOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          )}
+                          Expandable 6-Stage Execution Trace
+                        </span>
+                        <span className="font-mono text-[10px] text-muted">6 stages</span>
+                      </button>
+                      {traceOpen && (
+                        <div className="divide-y divide-hairline border-t border-hairline text-xs">
+                          {ecomResult.trace.map((step) => (
+                            <div
+                              key={step.id}
+                              className="px-3 py-2 flex items-start justify-between gap-2"
+                            >
+                              <div>
+                                <span className="font-mono text-[10px] text-muted mr-1.5">
+                                  {step.id} {step.label}
+                                </span>
+                                <span className="text-ink">{step.detail}</span>
+                              </div>
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-muted shrink-0">
+                                {step.outcome}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-10 text-center space-y-2">
+                    <p className="text-sm text-ink font-medium">
+                      Click &ldquo;Run Embedded Check&rdquo; to execute the e-commerce boundary.
+                    </p>
+                    <p className="text-xs text-muted max-w-md mx-auto">
+                      You&apos;ll see NovaMart rank products locally within your exact budget while
+                      its backend receives only 2 broad bands.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Left: Mock Host Product Shell */}
             <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
@@ -631,6 +1116,7 @@ export function IntegrationStudio({
               )}
             </div>
           </div>
+          )}
         </section>
 
         {/* 2. Where DataShadow Fits */}
@@ -641,9 +1127,9 @@ export function IntegrationStudio({
             </p>
             <h3 className="font-serif text-2xl font-medium text-ink">Where DataShadow fits</h3>
             <p className="text-xs text-muted mt-0.5">
-              Banking &amp; FinTech is the working reference implementation today; the remaining
-              three workflows are illustrative concepts showing how the same split-execution pattern
-              applies.
+              Banking &amp; FinTech and E-Commerce are both working reference implementations above;
+              Insurance and HR remain illustrative concepts showing how the same split-execution
+              pattern applies.
             </p>
           </div>
 
@@ -694,14 +1180,29 @@ export function IntegrationStudio({
                   </div>
                   {isImplemented && (
                     <div className="pt-2 border-t border-hairline">
-                      <button
-                        type="button"
-                        onClick={onOpenLiveDemo}
-                        className="font-mono text-[11px] text-forest hover:underline inline-flex items-center gap-1"
-                      >
-                        Inspect full Live Demo
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
+                      {item.id === '01' ? (
+                        <button
+                          type="button"
+                          onClick={onOpenLiveDemo}
+                          className="font-mono text-[11px] text-forest hover:underline inline-flex items-center gap-1"
+                        >
+                          Inspect full Live Demo
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setScenario('ecommerce');
+                            document
+                              .getElementById('integration-playground')
+                              ?.scrollIntoView({ behavior: 'smooth' });
+                          }}
+                          className="font-mono text-[11px] text-forest hover:underline inline-flex items-center gap-1"
+                        >
+                          Try NovaMart in Playground ↑
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

@@ -168,6 +168,15 @@ export function isWithinPayloadLimit(body: unknown): boolean {
   }
 }
 
+function scanPiiViolations(record: Record<string, unknown>, violations: string[]) {
+  const serialized = JSON.stringify(record);
+  for (const pattern of PII_PATTERNS) {
+    if (pattern.regex.test(serialized)) {
+      violations.push(`Potential raw PII pattern (${pattern.label}) detected`);
+    }
+  }
+}
+
 /**
  * Zero-Trust Server Gate:
  * 1. Enforces strict allowlist of generalized fields only (no extra keys).
@@ -209,14 +218,158 @@ export function validateMinimizedPayload(body: unknown): GateValidationResult {
     violations.push('Invalid tenureBand value');
   }
 
-  const serialized = JSON.stringify(record);
-  for (const pattern of PII_PATTERNS) {
-    if (pattern.regex.test(serialized)) {
-      violations.push(`Potential raw PII pattern (${pattern.label}) detected`);
+  scanPiiViolations(record, violations);
+
+  return { ok: violations.length === 0, violations };
+}
+
+const ALLOWED_ECOMMERCE_KEYS = new Set(['categoryAffinity', 'priceTierBand']);
+const ALLOWED_CATEGORIES = new Set(['electronics', 'home', 'fitness', 'books']);
+const ALLOWED_PRICE_TIERS = new Set(['budget', 'mid', 'premium']);
+
+/** Strict 422 gate for E-Commerce personalization: allows only categoryAffinity + priceTierBand. */
+export function validateEcommercePayload(body: unknown): GateValidationResult {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, violations: ['Payload must be a JSON object'] };
+  }
+
+  const record = body as Record<string, unknown>;
+  const violations: string[] = [];
+
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_ECOMMERCE_KEYS.has(key)) {
+      violations.push(`Disallowed field "${key}" rejected by strict e-commerce allowlist`);
     }
   }
 
+  for (const reqKey of ALLOWED_ECOMMERCE_KEYS) {
+    if (typeof record[reqKey] !== 'string') {
+      violations.push(`Missing or non-string required field "${reqKey}"`);
+    }
+  }
+
+  if (typeof record.categoryAffinity === 'string' && !ALLOWED_CATEGORIES.has(record.categoryAffinity)) {
+    violations.push('Invalid categoryAffinity value');
+  }
+  if (typeof record.priceTierBand === 'string' && !ALLOWED_PRICE_TIERS.has(record.priceTierBand)) {
+    violations.push('Invalid priceTierBand value');
+  }
+
+  scanPiiViolations(record, violations);
+
   return { ok: violations.length === 0, violations };
+}
+
+const SYNTHETIC_CATALOG: Array<{
+  id: string;
+  title: string;
+  category: 'electronics' | 'home' | 'fitness' | 'books';
+  priceTierBand: 'budget' | 'mid' | 'premium';
+  priceInr: number;
+  tags: string[];
+  rating: number;
+}> = [
+  {
+    id: 'ec-101',
+    title: 'Keychron-Style Wireless Mechanical Keyboard',
+    category: 'electronics',
+    priceTierBand: 'mid',
+    priceInr: 6499,
+    tags: ['wireless', 'ergonomic', 'usb-c'],
+    rating: 4.7,
+  },
+  {
+    id: 'ec-102',
+    title: 'USB-C Monitor Light Bar (Auto-Dimming)',
+    category: 'electronics',
+    priceTierBand: 'mid',
+    priceInr: 3299,
+    tags: ['usb-c', 'desk'],
+    rating: 4.6,
+  },
+  {
+    id: 'ec-103',
+    title: 'Studio ANC Over-Ear Headphones',
+    category: 'electronics',
+    priceTierBand: 'mid',
+    priceInr: 11999,
+    tags: ['wireless', 'audio'],
+    rating: 4.8,
+  },
+  {
+    id: 'ec-104',
+    title: 'GaN 65W Multi-Port USB-C Charger',
+    category: 'electronics',
+    priceTierBand: 'budget',
+    priceInr: 2199,
+    tags: ['usb-c', 'travel'],
+    rating: 4.5,
+  },
+  {
+    id: 'ec-105',
+    title: '4K OLED Portable Creator Monitor',
+    category: 'electronics',
+    priceTierBand: 'premium',
+    priceInr: 24999,
+    tags: ['usb-c', 'desk'],
+    rating: 4.9,
+  },
+  {
+    id: 'fit-201',
+    title: 'Compact 12kg Adjustable Dumbbell Pair',
+    category: 'fitness',
+    priceTierBand: 'mid',
+    priceInr: 4199,
+    tags: ['compact', 'home-gym'],
+    rating: 4.6,
+  },
+  {
+    id: 'fit-202',
+    title: 'Non-Slip 8mm TPE Yoga Mat',
+    category: 'fitness',
+    priceTierBand: 'budget',
+    priceInr: 1299,
+    tags: ['compact', 'home-gym'],
+    rating: 4.5,
+  },
+  {
+    id: 'fit-203',
+    title: 'Fabric Resistance Band Trio',
+    category: 'fitness',
+    priceTierBand: 'budget',
+    priceInr: 899,
+    tags: ['compact', 'home-gym'],
+    rating: 4.4,
+  },
+  {
+    id: 'home-301',
+    title: 'Modular Bamboo Desk Organizer',
+    category: 'home',
+    priceTierBand: 'budget',
+    priceInr: 1699,
+    tags: ['desk', 'ergonomic'],
+    rating: 4.6,
+  },
+  {
+    id: 'book-401',
+    title: 'Designing Data-Intensive Privacy Systems',
+    category: 'books',
+    priceTierBand: 'budget',
+    priceInr: 1150,
+    tags: ['engineering'],
+    rating: 4.8,
+  },
+];
+
+/** Returns generalized synthetic catalog items without storing or inspecting user history. */
+export function getCatalogRecommendations(input: { categoryAffinity: string; priceTierBand: string }) {
+  const byCategory = SYNTHETIC_CATALOG.filter((item) => item.category === input.categoryAffinity);
+  const items = byCategory.length > 0 ? byCategory : SYNTHETIC_CATALOG.slice(0, 3);
+  return {
+    bandId: `${input.categoryAffinity}:${input.priceTierBand}`,
+    items,
+    source: 'REMOTE_SERVER' as const,
+  };
 }
 
 /** Computes generalized cohort benchmarks from the read-only cohort dataset without user identity. */
