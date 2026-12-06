@@ -2186,5 +2186,3 @@ export function IntegrationStudio({
     </div>
   );
 }
-
-

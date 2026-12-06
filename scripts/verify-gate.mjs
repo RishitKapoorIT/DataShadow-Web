@@ -1,8 +1,6 @@
 /**
  * Verifies the live Zero-Trust Server Gate against local dev or production:
  *   BASE_URL=https://datashadow-web.vercel.app node scripts/verify-gate.mjs
-
- 
  */
 
 const baseUrl = (process.env.BASE_URL || 'http://localhost:5173').replace(/\/$/, '');
