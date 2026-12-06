@@ -4,7 +4,7 @@
 
 > **"DataShadow doesn't ask the server to protect your data. It makes sure the server never receives what it doesn't need."**
 
-- **Live Demo:** https://datashadow-web.vercel.app
+- **Live Demo:** [https://datashadow-web.vercel.app](https://datashadow-web.vercel.app/)
 - **Track:** SpectoV National Hackathon (SNH '26) — Web Development (`03SNH-WD-03`)
 - **Positioning:** A browser-first privacy computation layer that helps web applications process sensitive personal and financial fields locally and transmit only the minimum broad ranges their backend needs.
 
