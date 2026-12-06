@@ -87,7 +87,7 @@
 ## Threat Model & Known Limitations
 
 - **Trusted Client Assumption:** DataShadow prevents unnecessary server exposure and server-side PII leaks; it does not defend against a compromised user device or malicious browser extensions.
-- **Pattern & Heuristic Limits:** The server gate rejects *known* raw-PII patterns and disallowed keys, and the widening rule is a rare-combination heuristic rather than a formal mathematical $k$-anonymity proof.
+- **Pattern & Heuristic Limits:** The server gate rejects *known* raw-PII patterns and disallowed keys, and the widening rule is a rare-combination heuristic rather than a formal mathematical $k$-anonymity proof. Derived coarse bands (such as `riskTierBand` in Insurance or `eligibilityFlags` in HR) still convey coarse derived signals—while raw medical answers, IDs, VINs, resumes, and salaries never leave the browser.
 - **Best-Effort Rate Limiting:** In-memory per-IP rate limiting on serverless functions (`60 req/min`) is best-effort per instance.
 - **Synthetic Data Only:** All presets, embedded playground profiles, and cohort benchmarks (`api/cohortBenchmarks.json`) are synthetic.
 

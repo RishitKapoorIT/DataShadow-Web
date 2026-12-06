@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Briefcase,
@@ -167,7 +167,7 @@ const USE_CASES = [
     feature: 'Preliminary risk & quote estimation',
     status: 'Working Reference Demo' as const,
     staysLocal: 'Exact medical/lifestyle answers, national ID, exact vehicle VIN/history, desired cover',
-    serverReceives: '3 generalized bands (riskTierBand, ageBand, regionTier)',
+    serverReceives: '3 derived coarse bands (riskTierBand, ageBand, regionTier)',
     reconstructed: 'Tailored annual/monthly premium & deductible breakdown on device',
   },
   {
@@ -176,7 +176,7 @@ const USE_CASES = [
     feature: 'Local document checks & qualification screening',
     status: 'Working Reference Demo' as const,
     staysLocal: 'Raw resume summary, government ID, address, exact compensation history',
-    serverReceives: '3 boolean eligibilityFlags + experienceBand',
+    serverReceives: '3 derived boolean eligibilityFlags + experienceBand',
     reconstructed: 'Role-fit score, local compensation alignment, and next-step status',
   },
 ];
@@ -193,6 +193,55 @@ export function AcmeLoanWidget() {
 
   return <AcmeProfileForm onSubmit={runProtected} offer={localResult} gateStatus={status} />;
 }`;
+
+/** Keeps raw string while typing so clearing or multi-digit entry never snaps mid-keystroke; clamps on blur. */
+function NumericField({
+  value,
+  min = 0,
+  max,
+  onCommit,
+}: {
+  value: number;
+  min?: number;
+  max?: number;
+  onCommit: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  useEffect(() => {
+    setDraft(String(value));
+  }, [value]);
+
+  const clamp = (raw: string) => {
+    const parsed = Number(raw);
+    const base = Number.isFinite(parsed) && raw.trim() !== '' ? parsed : min;
+    const lower = Math.max(min, base);
+    return max !== undefined ? Math.min(max, lower) : lower;
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      value={draft}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setDraft(nextRaw);
+        const parsed = Number(nextRaw);
+        if (nextRaw.trim() !== '' && Number.isFinite(parsed) && parsed >= min && (max === undefined || parsed <= max)) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        const clamped = clamp(draft);
+        setDraft(String(clamped));
+        onCommit(clamped);
+      }}
+      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+    />
+  );
+}
 
 export function IntegrationStudio({
   postEndpoint,
@@ -1018,17 +1067,12 @@ export function IntegrationStudio({
                     <span className="font-mono text-[10px] uppercase text-muted">
                       Exact Max Budget (₹ · Local Only)
                     </span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={ecomProfile.maxBudgetInr}
-                      onChange={(e) =>
-                        setEcomProfile((p) => ({
-                          ...p,
-                          maxBudgetInr: Math.max(0, Number(e.target.value) || 0),
-                        }))
+                      onCommit={(next) =>
+                        setEcomProfile((p) => ({ ...p, maxBudgetInr: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                   <label className="block text-xs">
@@ -1271,33 +1315,23 @@ export function IntegrationStudio({
                     <span className="font-mono text-[10px] uppercase text-muted">
                       Desired Cover (₹)
                     </span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={100000}
                       value={insProfile.desiredCoverageInr}
-                      onChange={(e) =>
-                        setInsProfile((p) => ({
-                          ...p,
-                          desiredCoverageInr: Math.max(100000, Number(e.target.value) || 100000),
-                        }))
+                      onCommit={(next) =>
+                        setInsProfile((p) => ({ ...p, desiredCoverageInr: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                   <label className="block text-xs">
                     <span className="font-mono text-[10px] uppercase text-muted">Exact Age</span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={18}
                       max={90}
                       value={insProfile.exactAge}
-                      onChange={(e) =>
-                        setInsProfile((p) => ({
-                          ...p,
-                          exactAge: Math.max(18, Number(e.target.value) || 18),
-                        }))
+                      onCommit={(next) =>
+                        setInsProfile((p) => ({ ...p, exactAge: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                   <label className="block text-xs">
@@ -1516,52 +1550,37 @@ export function IntegrationStudio({
                     <span className="font-mono text-[10px] uppercase text-muted">
                       Years Experience
                     </span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       max={40}
                       value={hrProfile.yearsExperience}
-                      onChange={(e) =>
-                        setHrProfile((p) => ({
-                          ...p,
-                          yearsExperience: Math.max(0, Number(e.target.value) || 0),
-                        }))
+                      onCommit={(next) =>
+                        setHrProfile((p) => ({ ...p, yearsExperience: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                   <label className="block text-xs">
                     <span className="font-mono text-[10px] uppercase text-muted">
                       Current Comp (₹/yr)
                     </span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={hrProfile.currentCompensationInr}
-                      onChange={(e) =>
-                        setHrProfile((p) => ({
-                          ...p,
-                          currentCompensationInr: Math.max(0, Number(e.target.value) || 0),
-                        }))
+                      onCommit={(next) =>
+                        setHrProfile((p) => ({ ...p, currentCompensationInr: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                   <label className="block text-xs">
                     <span className="font-mono text-[10px] uppercase text-muted">
                       Notice (Days)
                     </span>
-                    <input
-                      type="number"
+                    <NumericField
                       min={0}
                       value={hrProfile.noticeDays}
-                      onChange={(e) =>
-                        setHrProfile((p) => ({
-                          ...p,
-                          noticeDays: Math.max(0, Number(e.target.value) || 0),
-                        }))
+                      onCommit={(next) =>
+                        setHrProfile((p) => ({ ...p, noticeDays: next }))
                       }
-                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                     />
                   </label>
                 </div>
@@ -1771,51 +1790,36 @@ export function IntegrationStudio({
                   <span className="font-mono text-[10px] uppercase text-muted">
                     Monthly Income (₹)
                   </span>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     value={embeddedProfile.monthlyIncome}
-                    onChange={(e) =>
-                      setEmbeddedProfile((p) => ({
-                        ...p,
-                        monthlyIncome: Math.max(0, Number(e.target.value) || 0),
-                      }))
+                    onCommit={(next) =>
+                      setEmbeddedProfile((p) => ({ ...p, monthlyIncome: next }))
                     }
-                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                   />
                 </label>
                 <label className="block text-xs">
                   <span className="font-mono text-[10px] uppercase text-muted">
                     Existing EMIs (₹)
                   </span>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     value={embeddedProfile.existingEmi}
-                    onChange={(e) =>
-                      setEmbeddedProfile((p) => ({
-                        ...p,
-                        existingEmi: Math.max(0, Number(e.target.value) || 0),
-                      }))
+                    onCommit={(next) =>
+                      setEmbeddedProfile((p) => ({ ...p, existingEmi: next }))
                     }
-                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                   />
                 </label>
                 <label className="block text-xs">
                   <span className="font-mono text-[10px] uppercase text-muted">
                     Requested Loan (₹)
                   </span>
-                  <input
-                    type="number"
+                  <NumericField
                     min={0}
                     value={embeddedProfile.requestedLoan}
-                    onChange={(e) =>
-                      setEmbeddedProfile((p) => ({
-                        ...p,
-                        requestedLoan: Math.max(0, Number(e.target.value) || 0),
-                      }))
+                    onCommit={(next) =>
+                      setEmbeddedProfile((p) => ({ ...p, requestedLoan: next }))
                     }
-                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
                   />
                 </label>
               </div>
@@ -2124,8 +2128,11 @@ export function IntegrationStudio({
                 <span className="font-mono text-[10px] text-muted">Illustrative comparison</span>
               </div>
               <p className="text-xs text-muted leading-relaxed">
-                Full profile and exact financial numbers are sent to the backend (`name`, `email`,
-                `phone`, `PAN`, `income`, `EMI`, `requestedLoan`).
+                Full profile and exact financial numbers are sent to the backend (
+                <code className="font-mono">name</code>, <code className="font-mono">email</code>,{' '}
+                <code className="font-mono">phone</code>, <code className="font-mono">PAN</code>,{' '}
+                <code className="font-mono">income</code>, <code className="font-mono">EMI</code>,{' '}
+                <code className="font-mono">requestedLoan</code>).
               </p>
             </div>
             <div className="bg-surface border border-forest/30 rounded-card p-4 space-y-1.5">
@@ -2136,8 +2143,12 @@ export function IntegrationStudio({
                 <span className="font-mono text-[10px] text-forest">Implemented reference flow</span>
               </div>
               <p className="text-xs text-muted leading-relaxed">
-                Only 5 generalized fields reach `/api/process` (`ageBand`, `incomeBand`, `cityTier`,
-                `dtiBucket`, `tenureBand`).
+                Only 5 generalized fields reach <code className="font-mono">/api/process</code> (
+                <code className="font-mono">ageBand</code>,{' '}
+                <code className="font-mono">incomeBand</code>,{' '}
+                <code className="font-mono">cityTier</code>,{' '}
+                <code className="font-mono">dtiBucket</code>,{' '}
+                <code className="font-mono">tenureBand</code>).
               </p>
             </div>
           </div>

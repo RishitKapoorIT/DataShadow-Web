@@ -317,4 +317,42 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(fit.roleFitScore).toBeGreaterThan(50);
     expect(fit.source).toBe('REMOTE_SERVER');
   });
+
+  it('rejects raw PII patterns even when placed inside allowed gate fields', () => {
+    expect(
+      validateMinimizedPayload({
+        ageBand: 'leak@example.test',
+        incomeBand: '80k-150k',
+        cityTier: 'Tier-1',
+        dtiBucket: '0-20%',
+        tenureBand: '25-60m',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateEcommercePayload({
+        categoryAffinity: 'ABCDE1234F',
+        priceTierBand: 'mid',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateInsurancePayload({
+        riskTierBand: '9876543210',
+        ageBand: '30-44',
+        regionTier: 'Tier-1',
+      }).ok
+    ).toBe(false);
+
+    expect(
+      validateRecruitmentPayload({
+        eligibilityFlags: {
+          workAuthorized: true,
+          degreeVerified: true,
+          noticePeriodReady: true,
+        },
+        experienceBand: 'candidate@example.test',
+      }).ok
+    ).toBe(false);
+  });
 });
