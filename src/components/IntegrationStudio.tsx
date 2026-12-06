@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  Briefcase,
   Building2,
   CheckCircle2,
   ChevronDown,
@@ -8,6 +9,7 @@ import {
   Code2,
   Lock,
   Play,
+  Shield,
   ShieldCheck,
   ShoppingBag,
 } from 'lucide-react';
@@ -22,6 +24,28 @@ import {
   type RankedRecommendation,
   type RecommendResponse,
 } from '../engine/ecommerce';
+import {
+  classifyInsuranceProfile,
+  FALLBACK_INSURANCE_BENCHMARK,
+  INSURANCE_PRESETS,
+  minimizeInsuranceProfile,
+  reconstructInsuranceQuoteLocally,
+  type InsuranceBenchmarkResponse,
+  type InsuranceLocalProfile,
+  type InsuranceWirePayload,
+  type ReconstructedInsuranceQuote,
+} from '../engine/insurance';
+import {
+  classifyRecruitmentProfile,
+  FALLBACK_RECRUITMENT_BENCHMARK,
+  minimizeRecruitmentProfile,
+  RECRUITMENT_PRESETS,
+  reconstructRecruitmentFitLocally,
+  type ReconstructedRecruitmentFit,
+  type RecruitmentBenchmarkResponse,
+  type RecruitmentLocalProfile,
+  type RecruitmentWirePayload,
+} from '../engine/recruitment';
 import { computeMinimizationMetrics, minimizeProfile } from '../engine/minimizer';
 import { evaluateExecutionPolicies } from '../engine/policyEngine';
 import { DEMO_PRESETS } from '../engine/presets';
@@ -35,7 +59,7 @@ import type {
 
 interface IntegrationStudioProps {
   postEndpoint: (
-    endpoint: '/api/process' | '/api/recommend',
+    endpoint: '/api/process' | '/api/recommend' | '/api/insurance' | '/api/recruitment',
     body: unknown,
     retry?: boolean
   ) => Promise<Response>;
@@ -48,8 +72,39 @@ interface IntegrationStudioProps {
   onOpenArchitecture: () => void;
 }
 
-type EmbeddedScenario = 'loan' | 'ecommerce';
+type EmbeddedScenario = 'loan' | 'ecommerce' | 'insurance' | 'recruitment';
 type EmbeddedRunStatus = 'COMPLETED' | 'LOCAL_CACHED' | 'FAILED';
+
+interface TraceStep {
+  id: string;
+  label: string;
+  outcome: string;
+  detail: string;
+}
+
+interface InsuranceRunResult {
+  runStatus: EmbeddedRunStatus;
+  httpStatus: number | 'LOCAL_CACHED';
+  rawBytes: number;
+  minimizedBytes: number;
+  byteReductionPct: number;
+  sensitiveBlocked: number;
+  wirePayload: InsuranceWirePayload;
+  quote: ReconstructedInsuranceQuote;
+  trace: TraceStep[];
+}
+
+interface RecruitmentRunResult {
+  runStatus: EmbeddedRunStatus;
+  httpStatus: number | 'LOCAL_CACHED';
+  rawBytes: number;
+  minimizedBytes: number;
+  byteReductionPct: number;
+  sensitiveBlocked: number;
+  wirePayload: RecruitmentWirePayload;
+  fit: ReconstructedRecruitmentFit;
+  trace: TraceStep[];
+}
 
 interface EcommerceRunResult {
   runStatus: EmbeddedRunStatus;
@@ -110,19 +165,19 @@ const USE_CASES = [
     id: '03',
     domain: 'Insurance',
     feature: 'Preliminary risk & quote estimation',
-    status: 'Illustrative Concept — Not Implemented' as const,
-    staysLocal: 'Exact medical/lifestyle answers, national ID, exact vehicle VIN/history',
-    serverReceives: 'Derived risk-tier band, age band, and region tier only',
-    reconstructed: 'Tailored premium estimate and coverage breakdown on the user device',
+    status: 'Working Reference Demo' as const,
+    staysLocal: 'Exact medical/lifestyle answers, national ID, exact vehicle VIN/history, desired cover',
+    serverReceives: '3 generalized bands (riskTierBand, ageBand, regionTier)',
+    reconstructed: 'Tailored annual/monthly premium & deductible breakdown on device',
   },
   {
     id: '04',
     domain: 'HR & Recruitment',
     feature: 'Local document checks & qualification screening',
-    status: 'Illustrative Concept — Not Implemented' as const,
-    staysLocal: 'Raw resume PDF, government IDs, address, exact compensation history',
-    serverReceives: 'Verified eligibility flags & experience-band token',
-    reconstructed: 'Role-fit feedback and next-step status without exposing raw documents',
+    status: 'Working Reference Demo' as const,
+    staysLocal: 'Raw resume summary, government ID, address, exact compensation history',
+    serverReceives: '3 boolean eligibilityFlags + experienceBand',
+    reconstructed: 'Role-fit score, local compensation alignment, and next-step status',
   },
 ];
 
@@ -154,10 +209,16 @@ export function IntegrationStudio({
   const [embeddedProfile, setEmbeddedProfile] = useState<ApplicantProfile>(DEMO_PRESETS[0].profile);
   const [ecomPresetIdx, setEcomPresetIdx] = useState<0 | 1>(0);
   const [ecomProfile, setEcomProfile] = useState<EcommerceLocalProfile>(ECOMMERCE_PRESETS[0].profile);
+  const [insPresetIdx, setInsPresetIdx] = useState<0 | 1>(0);
+  const [insProfile, setInsProfile] = useState<InsuranceLocalProfile>(INSURANCE_PRESETS[0].profile);
+  const [hrPresetIdx, setHrPresetIdx] = useState<0 | 1>(0);
+  const [hrProfile, setHrProfile] = useState<RecruitmentLocalProfile>(RECRUITMENT_PRESETS[0].profile);
   const [isRunning, setIsRunning] = useState(false);
   const [traceOpen, setTraceOpen] = useState(false);
   const [runResult, setRunResult] = useState<EmbeddedRunResult | null>(null);
   const [ecomResult, setEcomResult] = useState<EcommerceRunResult | null>(null);
+  const [insResult, setInsResult] = useState<InsuranceRunResult | null>(null);
+  const [hrResult, setHrResult] = useState<RecruitmentRunResult | null>(null);
 
   function selectPreset(idx: 0 | 2) {
     setPresetIdx(idx);
@@ -169,6 +230,216 @@ export function IntegrationStudio({
     setEcomPresetIdx(idx);
     setEcomProfile(ECOMMERCE_PRESETS[idx].profile);
     setEcomResult(null);
+  }
+
+  function selectInsPreset(idx: 0 | 1) {
+    setInsPresetIdx(idx);
+    setInsProfile(INSURANCE_PRESETS[idx].profile);
+    setInsResult(null);
+  }
+
+  function selectHrPreset(idx: 0 | 1) {
+    setHrPresetIdx(idx);
+    setHrProfile(RECRUITMENT_PRESETS[idx].profile);
+    setHrResult(null);
+  }
+
+  async function handleRunInsurance() {
+    setIsRunning(true);
+    try {
+      const willTransmit = privacyMode === 'balanced' && networkState === 'online';
+      const classified = classifyInsuranceProfile(insProfile);
+      const policies = evaluateExecutionPolicies(privacyMode, networkState);
+      const minResult = minimizeInsuranceProfile(insProfile, willTransmit);
+
+      let benchmark: InsuranceBenchmarkResponse = FALLBACK_INSURANCE_BENCHMARK;
+      let httpStatus: number | 'LOCAL_CACHED' = 'LOCAL_CACHED';
+      let runStatus: EmbeddedRunStatus = 'LOCAL_CACHED';
+
+      if (willTransmit) {
+        try {
+          const res = await postEndpoint('/api/insurance', minResult.wirePayload);
+          httpStatus = res.status;
+          if (res.ok) {
+            benchmark = (await res.json()) as InsuranceBenchmarkResponse;
+            runStatus = 'COMPLETED';
+          } else {
+            runStatus = 'FAILED';
+          }
+        } catch {
+          httpStatus = 'LOCAL_CACHED';
+          runStatus = 'LOCAL_CACHED';
+        }
+      }
+
+      const quote = reconstructInsuranceQuoteLocally(insProfile, benchmark);
+      const cohortPolicy = policies.find((p) => p.operation === 'cohort_benchmarking');
+      const gateOutcome =
+        runStatus === 'FAILED' ? 'BLOCKED' : runStatus === 'COMPLETED' ? 'REMOTE' : 'SKIPPED';
+      const benchOutcome =
+        runStatus === 'FAILED'
+          ? 'SKIPPED'
+          : runStatus === 'COMPLETED'
+          ? 'REMOTE'
+          : cohortPolicy?.queuedForSync
+          ? 'QUEUED'
+          : 'LOCAL_CACHED';
+
+      setInsResult({
+        runStatus,
+        httpStatus,
+        rawBytes: minResult.rawBytes,
+        minimizedBytes: minResult.minimizedBytes,
+        byteReductionPct: minResult.byteReductionPct,
+        sensitiveBlocked: classified.sensitiveCount,
+        wirePayload: minResult.wirePayload,
+        quote,
+        trace: [
+          {
+            id: '01',
+            label: 'SCAN',
+            outcome: 'LOCAL',
+            detail: `${classified.totalFields} fields scanned (${classified.sensitiveCount} medical/ID/VIN fields locked locally)`,
+          },
+          {
+            id: '02',
+            label: 'PLACE',
+            outcome: 'LOCAL',
+            detail: `Policy: ${privacyMode} · ${networkState} -> ${cohortPolicy?.execution ?? 'LOCAL_CACHED'}`,
+          },
+          {
+            id: '03',
+            label: 'MINIMIZE',
+            outcome: 'LOCAL',
+            detail: `${minResult.byteReductionPct}% fewer bytes (${minResult.rawBytes}B -> ${minResult.minimizedBytes}B) into 3 bands`,
+          },
+          {
+            id: '04',
+            label: 'GATE',
+            outcome: gateOutcome,
+            detail:
+              runStatus === 'COMPLETED'
+                ? `POST /api/insurance -> HTTP ${httpStatus} (allowlist + PII scan passed)`
+                : runStatus === 'FAILED'
+                ? `POST /api/insurance -> HTTP ${httpStatus} (gate rejected)`
+                : 'Skipped — local-only execution (0B sent)',
+          },
+          {
+            id: '05',
+            label: 'COHORT',
+            outcome: benchOutcome,
+            detail: `Base rate ₹${benchmark.baseRatePerLakh}/L (${benchmark.bandId})`,
+          },
+          {
+            id: '06',
+            label: 'REBUILD',
+            outcome: runStatus === 'FAILED' ? 'SKIPPED' : 'LOCAL',
+            detail: `Estimated ₹${quote.estimatedAnnualPremiumInr.toLocaleString('en-IN')}/yr locally`,
+          },
+        ],
+      });
+    } finally {
+      setIsRunning(false);
+    }
+  }
+
+  async function handleRunRecruitment() {
+    setIsRunning(true);
+    try {
+      const willTransmit = privacyMode === 'balanced' && networkState === 'online';
+      const classified = classifyRecruitmentProfile(hrProfile);
+      const policies = evaluateExecutionPolicies(privacyMode, networkState);
+      const minResult = minimizeRecruitmentProfile(hrProfile, willTransmit);
+
+      let benchmark: RecruitmentBenchmarkResponse = FALLBACK_RECRUITMENT_BENCHMARK;
+      let httpStatus: number | 'LOCAL_CACHED' = 'LOCAL_CACHED';
+      let runStatus: EmbeddedRunStatus = 'LOCAL_CACHED';
+
+      if (willTransmit) {
+        try {
+          const res = await postEndpoint('/api/recruitment', minResult.wirePayload);
+          httpStatus = res.status;
+          if (res.ok) {
+            benchmark = (await res.json()) as RecruitmentBenchmarkResponse;
+            runStatus = 'COMPLETED';
+          } else {
+            runStatus = 'FAILED';
+          }
+        } catch {
+          httpStatus = 'LOCAL_CACHED';
+          runStatus = 'LOCAL_CACHED';
+        }
+      }
+
+      const fit = reconstructRecruitmentFitLocally(hrProfile, benchmark);
+      const cohortPolicy = policies.find((p) => p.operation === 'cohort_benchmarking');
+      const gateOutcome =
+        runStatus === 'FAILED' ? 'BLOCKED' : runStatus === 'COMPLETED' ? 'REMOTE' : 'SKIPPED';
+      const benchOutcome =
+        runStatus === 'FAILED'
+          ? 'SKIPPED'
+          : runStatus === 'COMPLETED'
+          ? 'REMOTE'
+          : cohortPolicy?.queuedForSync
+          ? 'QUEUED'
+          : 'LOCAL_CACHED';
+
+      setHrResult({
+        runStatus,
+        httpStatus,
+        rawBytes: minResult.rawBytes,
+        minimizedBytes: minResult.minimizedBytes,
+        byteReductionPct: minResult.byteReductionPct,
+        sensitiveBlocked: classified.sensitiveCount,
+        wirePayload: minResult.wirePayload,
+        fit,
+        trace: [
+          {
+            id: '01',
+            label: 'SCAN',
+            outcome: 'LOCAL',
+            detail: `${classified.totalFields} fields scanned (${classified.sensitiveCount} resume/ID/comp fields locked locally)`,
+          },
+          {
+            id: '02',
+            label: 'PLACE',
+            outcome: 'LOCAL',
+            detail: `Policy: ${privacyMode} · ${networkState} -> ${cohortPolicy?.execution ?? 'LOCAL_CACHED'}`,
+          },
+          {
+            id: '03',
+            label: 'MINIMIZE',
+            outcome: 'LOCAL',
+            detail: `${minResult.byteReductionPct}% fewer bytes (${minResult.rawBytes}B -> ${minResult.minimizedBytes}B) into flags + band`,
+          },
+          {
+            id: '04',
+            label: 'GATE',
+            outcome: gateOutcome,
+            detail:
+              runStatus === 'COMPLETED'
+                ? `POST /api/recruitment -> HTTP ${httpStatus} (nested allowlist + PII scan passed)`
+                : runStatus === 'FAILED'
+                ? `POST /api/recruitment -> HTTP ${httpStatus} (gate rejected)`
+                : 'Skipped — local-only execution (0B sent)',
+          },
+          {
+            id: '05',
+            label: 'COHORT',
+            outcome: benchOutcome,
+            detail: `Role band ${benchmark.bandId} (${Math.round(benchmark.cohortShortlistRate * 100)}% shortlist benchmark)`,
+          },
+          {
+            id: '06',
+            label: 'REBUILD',
+            outcome: runStatus === 'FAILED' ? 'SKIPPED' : 'LOCAL',
+            detail: `Role-fit ${fit.roleFitScore}/100 · ${fit.compensationAlignment}`,
+          },
+        ],
+      });
+    } finally {
+      setIsRunning(false);
+    }
   }
 
   async function handleRunEcommerce() {
@@ -470,17 +741,29 @@ export function IntegrationStudio({
                     real classifier, minimizer, and{' '}
                     <code className="font-mono">/api/process</code> gate.
                   </>
-                ) : (
+                ) : scenario === 'ecommerce' ? (
                   <>
                     Mock host app (&ldquo;NovaMart&rdquo;) wired directly to DataShadow&apos;s
                     e-commerce minimizer, <code className="font-mono">/api/recommend</code> gate,
                     and local budget re-ranker.
                   </>
+                ) : scenario === 'insurance' ? (
+                  <>
+                    Mock host app (&ldquo;ShieldSure&rdquo;) wired directly to DataShadow&apos;s
+                    insurance minimizer, <code className="font-mono">/api/insurance</code> gate,
+                    and local premium calculator.
+                  </>
+                ) : (
+                  <>
+                    Mock host app (&ldquo;TalentVault&rdquo;) wired directly to DataShadow&apos;s
+                    recruitment minimizer, <code className="font-mono">/api/recruitment</code>{' '}
+                    gate, and local role-fit scorer.
+                  </>
                 )}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-card border border-hairline bg-paper p-0.5">
+              <div className="inline-flex flex-wrap rounded-card border border-hairline bg-paper p-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -507,7 +790,35 @@ export function IntegrationStudio({
                       : 'text-muted hover:text-ink'
                   }`}
                 >
-                  02 · NovaMart (E-Commerce)
+                  02 · NovaMart
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScenario('insurance');
+                    setTraceOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                    scenario === 'insurance'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  03 · ShieldSure
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScenario('recruitment');
+                    setTraceOpen(false);
+                  }}
+                  className={`px-2.5 py-1 rounded text-xs font-medium transition ${
+                    scenario === 'recruitment'
+                      ? 'bg-surface text-ink shadow-sm'
+                      : 'text-muted hover:text-ink'
+                  }`}
+                >
+                  04 · TalentVault
                 </button>
               </div>
               {scenario === 'loan' ? (
@@ -535,7 +846,7 @@ export function IntegrationStudio({
                     Rare Outlier (Widening)
                   </button>
                 </>
-              ) : (
+              ) : scenario === 'ecommerce' ? (
                 <>
                   <button
                     type="button"
@@ -558,6 +869,56 @@ export function IntegrationStudio({
                     }`}
                   >
                     Home Fitness
+                  </button>
+                </>
+              ) : scenario === 'insurance' ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => selectInsPreset(0)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      insPresetIdx === 0
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Low-Risk Commuter
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectInsPreset(1)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      insPresetIdx === 1
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Family + Pre-Existing
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => selectHrPreset(0)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      hrPresetIdx === 0
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Mid-Senior Engineer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selectHrPreset(1)}
+                    className={`px-2.5 py-1.5 rounded-card text-xs font-medium border transition ${
+                      hrPresetIdx === 1
+                        ? 'border-ink bg-ink text-surface'
+                        : 'border-hairline bg-surface text-ink hover:bg-paper'
+                    }`}
+                  >
+                    Early-Career
                   </button>
                 </>
               )}
@@ -609,7 +970,7 @@ export function IntegrationStudio({
           </div>
 
           {scenario === 'ecommerce' ? (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               {/* Left: NovaMart Host Shell */}
               <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
@@ -862,6 +1223,501 @@ export function IntegrationStudio({
                     <p className="text-xs text-muted max-w-md mx-auto">
                       You&apos;ll see NovaMart rank products locally within your exact budget while
                       its backend receives only 2 broad bands.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : scenario === 'insurance' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: ShieldSure Host Shell */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded bg-paper border border-hairline flex items-center justify-center">
+                      <Shield className="w-4 h-4 text-ink" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-ink">
+                        ShieldSure · Instant Quote Estimator
+                      </div>
+                      <div className="font-mono text-[10px] text-muted">
+                        Host Insurance Shell · Synthetic Demo Data
+                      </div>
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-forest/30 bg-forest/5 text-forest inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />
+                    DataShadow Active
+                  </span>
+                </div>
+
+                <label className="block text-xs">
+                  <span className="font-mono text-[10px] uppercase text-muted">
+                    Medical &amp; Lifestyle Answers (Local Only)
+                  </span>
+                  <input
+                    type="text"
+                    value={insProfile.medicalLifestyleAnswers}
+                    onChange={(e) =>
+                      setInsProfile((p) => ({ ...p, medicalLifestyleAnswers: e.target.value }))
+                    }
+                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Desired Cover (₹)
+                    </span>
+                    <input
+                      type="number"
+                      min={100000}
+                      value={insProfile.desiredCoverageInr}
+                      onChange={(e) =>
+                        setInsProfile((p) => ({
+                          ...p,
+                          desiredCoverageInr: Math.max(100000, Number(e.target.value) || 100000),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">Exact Age</span>
+                    <input
+                      type="number"
+                      min={18}
+                      max={90}
+                      value={insProfile.exactAge}
+                      onChange={(e) =>
+                        setInsProfile((p) => ({
+                          ...p,
+                          exactAge: Math.max(18, Number(e.target.value) || 18),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">Region Tier</span>
+                    <select
+                      value={insProfile.regionTier}
+                      onChange={(e) =>
+                        setInsProfile((p) => ({
+                          ...p,
+                          regionTier: e.target.value as InsuranceLocalProfile['regionTier'],
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    >
+                      <option value="Tier-1">Tier-1</option>
+                      <option value="Tier-2">Tier-2</option>
+                      <option value="Tier-3">Tier-3</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="p-2.5 rounded-card bg-paper border border-hairline text-xs space-y-1">
+                  <div className="font-mono text-[10px] uppercase text-muted">
+                    National ID &amp; Vehicle History (Never Transmitted)
+                  </div>
+                  <div className="font-mono text-[11px] text-ink">
+                    ID: {insProfile.nationalId} · {insProfile.vehicleVinOrHistory}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="font-mono text-[11px] text-muted inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-forest" />
+                    Medical, ID &amp; VIN stay local
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunInsurance()}
+                    disabled={isRunning}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-card text-xs font-medium bg-forest text-surface hover:bg-forest/90 disabled:opacity-60 transition"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {isRunning ? 'Running...' : 'Run Embedded Check'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: ShieldSure Outcome */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="text-sm font-semibold text-ink">Privacy Boundary Outcome</div>
+                  {isRunning ? (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-clay/30 bg-clay/5 text-clay">
+                      PROCESSING...
+                    </span>
+                  ) : insResult ? (
+                    <span
+                      className={`font-mono text-[10px] px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+                        insResult.runStatus === 'FAILED'
+                          ? 'border-crimson/40 bg-crimson/5 text-crimson'
+                          : 'border-forest/30 bg-forest/5 text-forest'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      {insResult.runStatus === 'LOCAL_CACHED'
+                        ? 'LOCAL_CACHED · 0B sent'
+                        : insResult.runStatus === 'FAILED'
+                        ? `HTTP ${insResult.httpStatus} · Request rejected`
+                        : `HTTP ${insResult.httpStatus} · 0 raw PII`}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-hairline bg-paper text-muted">
+                      Ready to execute
+                    </span>
+                  )}
+                </div>
+
+                {insResult ? (
+                  <div className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-card border border-forest/25 bg-forest/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-forest">
+                          ShieldSure Browser UI (Local Quote)
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          ₹{insResult.quote.estimatedAnnualPremiumInr.toLocaleString('en-IN')}/yr
+                        </div>
+                        <div className="text-xs text-muted">
+                          ~₹{insResult.quote.estimatedMonthlyInr.toLocaleString('en-IN')}/mo ·
+                          Deductible ₹
+                          {insResult.quote.recommendedDeductibleInr.toLocaleString('en-IN')}
+                        </div>
+                      </div>
+
+                      <div className="p-3 rounded-card border border-clay/30 bg-clay/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-clay">
+                          ShieldSure Backend Received
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          {insResult.runStatus === 'COMPLETED'
+                            ? `3 bands (${insResult.minimizedBytes}B)`
+                            : insResult.runStatus === 'FAILED'
+                            ? `Rejected (HTTP ${insResult.httpStatus})`
+                            : 'Nothing sent (0B)'}
+                        </div>
+                        <div className="text-xs text-muted">
+                          {insResult.runStatus === 'COMPLETED'
+                            ? `${insResult.byteReductionPct}% fewer bytes · ${insResult.sensitiveBlocked} fields blocked`
+                            : `Calculated locally · ${insResult.sensitiveBlocked} fields kept local`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-card border border-hairline bg-paper p-3">
+                      <div className="font-mono text-[10px] uppercase text-muted mb-1.5">
+                        {insResult.runStatus === 'COMPLETED'
+                          ? 'Exact Payload Sent to /api/insurance'
+                          : 'Prepared Minimized Payload (Not Transmitted)'}
+                      </div>
+                      <pre className="font-mono text-[11px] text-ink overflow-x-auto">
+                        {JSON.stringify(insResult.wirePayload, null, 2)}
+                      </pre>
+                    </div>
+
+                    <div className="border border-hairline rounded-card">
+                      <button
+                        type="button"
+                        onClick={() => setTraceOpen((o) => !o)}
+                        className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-ink hover:bg-paper/70 transition"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {traceOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          )}
+                          Expandable 6-Stage Execution Trace
+                        </span>
+                        <span className="font-mono text-[10px] text-muted">6 stages</span>
+                      </button>
+                      {traceOpen && (
+                        <div className="divide-y divide-hairline border-t border-hairline text-xs">
+                          {insResult.trace.map((step) => (
+                            <div
+                              key={step.id}
+                              className="px-3 py-2 flex items-start justify-between gap-2"
+                            >
+                              <div>
+                                <span className="font-mono text-[10px] text-muted mr-1.5">
+                                  {step.id} {step.label}
+                                </span>
+                                <span className="text-ink">{step.detail}</span>
+                              </div>
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-muted shrink-0">
+                                {step.outcome}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-10 text-center space-y-2">
+                    <p className="text-sm text-ink font-medium">
+                      Click &ldquo;Run Embedded Check&rdquo; to execute the insurance boundary.
+                    </p>
+                    <p className="text-xs text-muted max-w-md mx-auto">
+                      Medical answers, national ID, and vehicle history stay in the browser while
+                      only 3 generalized risk bands reach the server.
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : scenario === 'recruitment' ? (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: TalentVault Host Shell */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded bg-paper border border-hairline flex items-center justify-center">
+                      <Briefcase className="w-4 h-4 text-ink" />
+                    </div>
+                    <div>
+                      <div className="text-sm font-semibold text-ink">
+                        TalentVault · Candidate Pre-Screen
+                      </div>
+                      <div className="font-mono text-[10px] text-muted">
+                        Host HR Shell · Synthetic Demo Data
+                      </div>
+                    </div>
+                  </div>
+                  <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-forest/30 bg-forest/5 text-forest inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3" />
+                    DataShadow Active
+                  </span>
+                </div>
+
+                <label className="block text-xs">
+                  <span className="font-mono text-[10px] uppercase text-muted">
+                    Resume Summary (Local Only)
+                  </span>
+                  <input
+                    type="text"
+                    value={hrProfile.resumeSummary}
+                    onChange={(e) =>
+                      setHrProfile((p) => ({ ...p, resumeSummary: e.target.value }))
+                    }
+                    className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Years Experience
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={40}
+                      value={hrProfile.yearsExperience}
+                      onChange={(e) =>
+                        setHrProfile((p) => ({
+                          ...p,
+                          yearsExperience: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Current Comp (₹/yr)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={hrProfile.currentCompensationInr}
+                      onChange={(e) =>
+                        setHrProfile((p) => ({
+                          ...p,
+                          currentCompensationInr: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                  <label className="block text-xs">
+                    <span className="font-mono text-[10px] uppercase text-muted">
+                      Notice (Days)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={hrProfile.noticeDays}
+                      onChange={(e) =>
+                        setHrProfile((p) => ({
+                          ...p,
+                          noticeDays: Math.max(0, Number(e.target.value) || 0),
+                        }))
+                      }
+                      className="mt-1 w-full px-2.5 py-1.5 rounded-card border border-hairline bg-paper font-mono text-xs text-ink"
+                    />
+                  </label>
+                </div>
+
+                <div className="p-2.5 rounded-card bg-paper border border-hairline text-xs space-y-1">
+                  <div className="font-mono text-[10px] uppercase text-muted">
+                    Gov ID &amp; Home Address (Never Transmitted)
+                  </div>
+                  <div className="font-mono text-[11px] text-ink">
+                    ID: {hrProfile.governmentId} · {hrProfile.homeAddress}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="font-mono text-[11px] text-muted inline-flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-forest" />
+                    Resume, ID &amp; salary stay local
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunRecruitment()}
+                    disabled={isRunning}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-card text-xs font-medium bg-forest text-surface hover:bg-forest/90 disabled:opacity-60 transition"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    {isRunning ? 'Running...' : 'Run Embedded Check'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: TalentVault Outcome */}
+              <div className="lg:col-span-6 bg-surface border border-hairline rounded-card p-5 space-y-4">
+                <div className="flex items-center justify-between gap-2 pb-3 border-b border-hairline">
+                  <div className="text-sm font-semibold text-ink">Privacy Boundary Outcome</div>
+                  {isRunning ? (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-clay/30 bg-clay/5 text-clay">
+                      PROCESSING...
+                    </span>
+                  ) : hrResult ? (
+                    <span
+                      className={`font-mono text-[10px] px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+                        hrResult.runStatus === 'FAILED'
+                          ? 'border-crimson/40 bg-crimson/5 text-crimson'
+                          : 'border-forest/30 bg-forest/5 text-forest'
+                      }`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      {hrResult.runStatus === 'LOCAL_CACHED'
+                        ? 'LOCAL_CACHED · 0B sent'
+                        : hrResult.runStatus === 'FAILED'
+                        ? `HTTP ${hrResult.httpStatus} · Request rejected`
+                        : `HTTP ${hrResult.httpStatus} · 0 raw PII`}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[10px] px-2 py-0.5 rounded border border-hairline bg-paper text-muted">
+                      Ready to execute
+                    </span>
+                  )}
+                </div>
+
+                {hrResult ? (
+                  <div className="space-y-3.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-card border border-forest/25 bg-forest/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-forest">
+                          TalentVault Browser UI (Local Fit)
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          {hrResult.fit.roleFitScore}/100 Role Fit
+                        </div>
+                        <div className="text-xs text-muted">{hrResult.fit.compensationAlignment}</div>
+                      </div>
+
+                      <div className="p-3 rounded-card border border-clay/30 bg-clay/[0.03] space-y-1">
+                        <div className="font-mono text-[10px] uppercase text-clay">
+                          TalentVault Backend Received
+                        </div>
+                        <div className="font-serif text-xl font-medium text-ink">
+                          {hrResult.runStatus === 'COMPLETED'
+                            ? `Flags + Band (${hrResult.minimizedBytes}B)`
+                            : hrResult.runStatus === 'FAILED'
+                            ? `Rejected (HTTP ${hrResult.httpStatus})`
+                            : 'Nothing sent (0B)'}
+                        </div>
+                        <div className="text-xs text-muted">
+                          {hrResult.runStatus === 'COMPLETED'
+                            ? `${hrResult.byteReductionPct}% fewer bytes · ${hrResult.sensitiveBlocked} fields blocked`
+                            : `Evaluated locally · ${hrResult.sensitiveBlocked} fields kept local`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-card border border-hairline bg-paper text-xs text-ink">
+                      <span className="font-mono text-[10px] uppercase text-forest mr-1.5">
+                        Next Step:
+                      </span>
+                      {hrResult.fit.nextStepStatus}
+                    </div>
+
+                    <div className="rounded-card border border-hairline bg-paper p-3">
+                      <div className="font-mono text-[10px] uppercase text-muted mb-1.5">
+                        {hrResult.runStatus === 'COMPLETED'
+                          ? 'Exact Payload Sent to /api/recruitment'
+                          : 'Prepared Minimized Payload (Not Transmitted)'}
+                      </div>
+                      <pre className="font-mono text-[11px] text-ink overflow-x-auto">
+                        {JSON.stringify(hrResult.wirePayload, null, 2)}
+                      </pre>
+                    </div>
+
+                    <div className="border border-hairline rounded-card">
+                      <button
+                        type="button"
+                        onClick={() => setTraceOpen((o) => !o)}
+                        className="w-full px-3 py-2 flex items-center justify-between text-xs font-medium text-ink hover:bg-paper/70 transition"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          {traceOpen ? (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          )}
+                          Expandable 6-Stage Execution Trace
+                        </span>
+                        <span className="font-mono text-[10px] text-muted">6 stages</span>
+                      </button>
+                      {traceOpen && (
+                        <div className="divide-y divide-hairline border-t border-hairline text-xs">
+                          {hrResult.trace.map((step) => (
+                            <div
+                              key={step.id}
+                              className="px-3 py-2 flex items-start justify-between gap-2"
+                            >
+                              <div>
+                                <span className="font-mono text-[10px] text-muted mr-1.5">
+                                  {step.id} {step.label}
+                                </span>
+                                <span className="text-ink">{step.detail}</span>
+                              </div>
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-paper border border-hairline text-muted shrink-0">
+                                {step.outcome}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="py-10 text-center space-y-2">
+                    <p className="text-sm text-ink font-medium">
+                      Click &ldquo;Run Embedded Check&rdquo; to execute the HR boundary.
+                    </p>
+                    <p className="text-xs text-muted max-w-md mx-auto">
+                      Resume summary, government ID, and exact compensation stay in the browser
+                      while only 3 eligibility booleans + experience band reach the server.
                     </p>
                   </div>
                 )}
@@ -1127,9 +1983,8 @@ export function IntegrationStudio({
             </p>
             <h3 className="font-serif text-2xl font-medium text-ink">Where DataShadow fits</h3>
             <p className="text-xs text-muted mt-0.5">
-              Banking &amp; FinTech and E-Commerce are both working reference implementations above;
-              Insurance and HR remain illustrative concepts showing how the same split-execution
-              pattern applies.
+              All four industry workflows below are working reference implementations in the
+              playground above, demonstrating the same split-execution architecture across domains.
             </p>
           </div>
 
@@ -1193,14 +2048,20 @@ export function IntegrationStudio({
                         <button
                           type="button"
                           onClick={() => {
-                            setScenario('ecommerce');
+                            const target: Record<string, EmbeddedScenario> = {
+                              '02': 'ecommerce',
+                              '03': 'insurance',
+                              '04': 'recruitment',
+                            };
+                            setScenario(target[item.id] ?? 'ecommerce');
+                            setTraceOpen(false);
                             document
                               .getElementById('integration-playground')
                               ?.scrollIntoView({ behavior: 'smooth' });
                           }}
                           className="font-mono text-[11px] text-forest hover:underline inline-flex items-center gap-1"
                         >
-                          Try NovaMart in Playground ↑
+                          Try in Playground ↑
                         </button>
                       )}
                     </div>

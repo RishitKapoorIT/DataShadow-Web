@@ -82,6 +82,46 @@ async function main() {
   });
   await assertStatus('POST /api/recommend (minimized 2 bands)', ecomOkRes.status, 200);
 
+  const insPiiRes = await fetch(`${baseUrl}/api/insurance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      riskTierBand: 'low',
+      ageBand: '30-44',
+      regionTier: 'Tier-1',
+      nationalId: '999911112221',
+    }),
+  });
+  await assertStatus('POST /api/insurance (raw ID blocked)', insPiiRes.status, 422);
+
+  const insOkRes = await fetch(`${baseUrl}/api/insurance`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ riskTierBand: 'low', ageBand: '30-44', regionTier: 'Tier-1' }),
+  });
+  await assertStatus('POST /api/insurance (minimized 3 bands)', insOkRes.status, 200);
+
+  const hrPiiRes = await fetch(`${baseUrl}/api/recruitment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      eligibilityFlags: { workAuthorized: true, degreeVerified: true, noticePeriodReady: true },
+      experienceBand: '3-5y',
+      currentCompensationInr: 1850000,
+    }),
+  });
+  await assertStatus('POST /api/recruitment (raw salary blocked)', hrPiiRes.status, 422);
+
+  const hrOkRes = await fetch(`${baseUrl}/api/recruitment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      eligibilityFlags: { workAuthorized: true, degreeVerified: true, noticePeriodReady: true },
+      experienceBand: '3-5y',
+    }),
+  });
+  await assertStatus('POST /api/recruitment (minimized flags + band)', hrOkRes.status, 200);
+
   console.log('All gate checks passed.');
 }
 

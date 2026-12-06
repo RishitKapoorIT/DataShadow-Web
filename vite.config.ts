@@ -3,11 +3,15 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import {
   getCatalogRecommendations,
+  getInsuranceBenchmarks,
+  getRecruitmentBenchmarks,
   isWithinPayloadLimit,
   issueCapabilityToken,
   scoreCohort,
   validateEcommercePayload,
+  validateInsurancePayload,
   validateMinimizedPayload,
+  validateRecruitmentPayload,
   verifyCapabilityToken,
 } from './api/_lib';
 
@@ -105,6 +109,53 @@ function localZeroTrustApiPlugin(): Plugin {
               200,
               getCatalogRecommendations(
                 body as { categoryAffinity: string; priceTierBand: string }
+              )
+            );
+          });
+          return;
+        }
+
+        if (url === '/insurance' && req.method === 'POST') {
+          handlePostJson((body) => {
+            const gate = validateInsurancePayload(body);
+            if (!gate.ok) {
+              sendJson(422, {
+                error: 'Zero-Trust Server Gate rejected raw medical/VIN/ID/PII payload',
+                violations: gate.violations,
+              });
+              return;
+            }
+            sendJson(
+              200,
+              getInsuranceBenchmarks(
+                body as { riskTierBand: string; ageBand: string; regionTier: string }
+              )
+            );
+          });
+          return;
+        }
+
+        if (url === '/recruitment' && req.method === 'POST') {
+          handlePostJson((body) => {
+            const gate = validateRecruitmentPayload(body);
+            if (!gate.ok) {
+              sendJson(422, {
+                error: 'Zero-Trust Server Gate rejected raw resume/compensation/ID/PII payload',
+                violations: gate.violations,
+              });
+              return;
+            }
+            sendJson(
+              200,
+              getRecruitmentBenchmarks(
+                body as {
+                  eligibilityFlags: {
+                    workAuthorized: boolean;
+                    degreeVerified: boolean;
+                    noticePeriodReady: boolean;
+                  };
+                  experienceBand: string;
+                }
               )
             );
           });

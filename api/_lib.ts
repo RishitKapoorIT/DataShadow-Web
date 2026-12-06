@@ -415,3 +415,131 @@ export function scoreCohort(input: {
     source: 'REMOTE_SERVER' as const,
   };
 }
+
+const ALLOWED_INSURANCE_KEYS = new Set(['riskTierBand', 'ageBand', 'regionTier']);
+const ALLOWED_RISK_TIERS = new Set(['low', 'moderate', 'elevated']);
+const ALLOWED_INSURANCE_AGES = new Set(['18-29', '30-44', '45-59', '60+']);
+
+/** Strict 422 gate for Insurance quoting: allows only riskTierBand, ageBand, regionTier. */
+export function validateInsurancePayload(body: unknown): GateValidationResult {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, violations: ['Payload must be a JSON object'] };
+  }
+
+  const record = body as Record<string, unknown>;
+  const violations: string[] = [];
+
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_INSURANCE_KEYS.has(key)) {
+      violations.push(`Disallowed field "${key}" rejected by strict insurance allowlist`);
+    }
+  }
+
+  for (const reqKey of ALLOWED_INSURANCE_KEYS) {
+    if (typeof record[reqKey] !== 'string') {
+      violations.push(`Missing or non-string required field "${reqKey}"`);
+    }
+  }
+
+  if (typeof record.riskTierBand === 'string' && !ALLOWED_RISK_TIERS.has(record.riskTierBand)) {
+    violations.push('Invalid riskTierBand value');
+  }
+  if (typeof record.ageBand === 'string' && !ALLOWED_INSURANCE_AGES.has(record.ageBand)) {
+    violations.push('Invalid ageBand value');
+  }
+  if (typeof record.regionTier === 'string' && !ALLOWED_CITY_TIERS.has(record.regionTier)) {
+    violations.push('Invalid regionTier value');
+  }
+
+  scanPiiViolations(record, violations);
+  return { ok: violations.length === 0, violations };
+}
+
+export function getInsuranceBenchmarks(input: {
+  riskTierBand: string;
+  ageBand: string;
+  regionTier: string;
+}) {
+  const baseByRisk: Record<string, number> = { low: 780, moderate: 1020, elevated: 1380 };
+  const multByAge: Record<string, number> = { '18-29': 0.92, '30-44': 1.0, '45-59': 1.24, '60+': 1.55 };
+  const deductibleByTier: Record<string, number> = { 'Tier-1': 10000, 'Tier-2': 7500, 'Tier-3': 5000 };
+
+  return {
+    bandId: `${input.riskTierBand}:${input.ageBand}:${input.regionTier}`,
+    baseRatePerLakh: baseByRisk[input.riskTierBand] ?? 1020,
+    coverageMultiplier: multByAge[input.ageBand] ?? 1.0,
+    deductibleInr: deductibleByTier[input.regionTier] ?? 10000,
+    source: 'REMOTE_SERVER' as const,
+  };
+}
+
+const ALLOWED_RECRUITMENT_KEYS = new Set(['eligibilityFlags', 'experienceBand']);
+const ALLOWED_ELIGIBILITY_KEYS = new Set(['workAuthorized', 'degreeVerified', 'noticePeriodReady']);
+const ALLOWED_EXPERIENCE_BANDS = new Set(['0-2y', '3-5y', '6-10y', '10y+']);
+
+/** Strict 422 gate for HR & Recruitment: allows only eligibilityFlags booleans + experienceBand. */
+export function validateRecruitmentPayload(body: unknown): GateValidationResult {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, violations: ['Payload must be a JSON object'] };
+  }
+
+  const record = body as Record<string, unknown>;
+  const violations: string[] = [];
+
+  for (const key of Object.keys(record)) {
+    if (!ALLOWED_RECRUITMENT_KEYS.has(key)) {
+      violations.push(`Disallowed field "${key}" rejected by strict recruitment allowlist`);
+    }
+  }
+
+  if (typeof record.experienceBand !== 'string' || !ALLOWED_EXPERIENCE_BANDS.has(record.experienceBand)) {
+    violations.push('Missing or invalid experienceBand value');
+  }
+
+  if (!record.eligibilityFlags || typeof record.eligibilityFlags !== 'object' || Array.isArray(record.eligibilityFlags)) {
+    violations.push('Missing or invalid eligibilityFlags object');
+  } else {
+    const flags = record.eligibilityFlags as Record<string, unknown>;
+    for (const flagKey of Object.keys(flags)) {
+      if (!ALLOWED_ELIGIBILITY_KEYS.has(flagKey)) {
+        violations.push(`Disallowed nested flag "${flagKey}" rejected`);
+      }
+    }
+    for (const reqFlag of ALLOWED_ELIGIBILITY_KEYS) {
+      if (typeof flags[reqFlag] !== 'boolean') {
+        violations.push(`Missing or non-boolean eligibility flag "${reqFlag}"`);
+      }
+    }
+  }
+
+  scanPiiViolations(record, violations);
+  return { ok: violations.length === 0, violations };
+}
+
+export function getRecruitmentBenchmarks(input: {
+  eligibilityFlags: { workAuthorized: boolean; degreeVerified: boolean; noticePeriodReady: boolean };
+  experienceBand: string;
+}) {
+  const bands: Record<string, { min: number; max: number; rate: number }> = {
+    '0-2y': { min: 700000, max: 1200000, rate: 0.68 },
+    '3-5y': { min: 1600000, max: 2400000, rate: 0.78 },
+    '6-10y': { min: 2500000, max: 3800000, rate: 0.82 },
+    '10y+': { min: 3600000, max: 5200000, rate: 0.85 },
+  };
+  const cfg = bands[input.experienceBand] ?? bands['3-5y'];
+  const allReady =
+    input.eligibilityFlags.workAuthorized &&
+    input.eligibilityFlags.degreeVerified &&
+    input.eligibilityFlags.noticePeriodReady;
+
+  return {
+    bandId: `${input.experienceBand}:${allReady ? 'eligible' : 'review'}`,
+    cohortShortlistRate: cfg.rate,
+    targetBandMinInr: cfg.min,
+    targetBandMaxInr: cfg.max,
+    nextStepGuidance: allReady
+      ? 'Eligible for technical screen — schedule 45-min architecture round'
+      : 'Hold for recruiter eligibility check',
+    source: 'REMOTE_SERVER' as const,
+  };
+}

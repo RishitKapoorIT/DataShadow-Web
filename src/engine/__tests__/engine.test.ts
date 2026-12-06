@@ -2,11 +2,15 @@ import crypto from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   getCatalogRecommendations,
+  getInsuranceBenchmarks,
+  getRecruitmentBenchmarks,
   isWithinPayloadLimit,
   issueCapabilityToken,
   scoreCohort,
   validateEcommercePayload,
+  validateInsurancePayload,
   validateMinimizedPayload,
+  validateRecruitmentPayload,
   verifyCapabilityToken,
 } from '../../../api/_lib';
 import { buildPrivacyReceipt, formatReceiptMarkdown } from '../auditExport';
@@ -17,6 +21,18 @@ import {
   minimizeEcommerceProfile,
   reconstructRecommendationsLocally,
 } from '../ecommerce';
+import {
+  classifyInsuranceProfile,
+  INSURANCE_PRESETS,
+  minimizeInsuranceProfile,
+  reconstructInsuranceQuoteLocally,
+} from '../insurance';
+import {
+  classifyRecruitmentProfile,
+  minimizeRecruitmentProfile,
+  RECRUITMENT_PRESETS,
+  reconstructRecruitmentFitLocally,
+} from '../recruitment';
 import { computeMinimizationMetrics, minimizeProfile } from '../minimizer';
 import { evaluateExecutionPolicies } from '../policyEngine';
 import { DEMO_PRESETS, FALLBACK_COHORT_BASELINE } from '../presets';
@@ -237,5 +253,68 @@ describe('DataShadow Zero-Trust Engine', () => {
     expect(ranked.length).toBeGreaterThan(0);
     expect(ranked[0].withinBudget).toBe(true);
     expect(ranked[0].priceInr).toBeLessThanOrEqual(profile.maxBudgetInr);
+  });
+
+  it('minimizes insurance profile, enforces 422 gate, and reconstructs quote locally', () => {
+    const profile = INSURANCE_PRESETS[0].profile;
+    const classified = classifyInsuranceProfile(profile);
+    expect(classified.flaggedPatterns.length).toBeGreaterThan(0);
+
+    const min = minimizeInsuranceProfile(profile, true);
+    expect(min.wirePayload).toEqual({
+      riskTierBand: 'low',
+      ageBand: '30-44',
+      regionTier: 'Tier-1',
+    });
+    expect(min.minimizedBytes).toBeGreaterThan(20);
+
+    expect(
+      validateInsurancePayload({
+        ...min.wirePayload,
+        nationalId: profile.nationalId,
+      }).ok
+    ).toBe(false);
+    expect(validateInsurancePayload(min.wirePayload).ok).toBe(true);
+
+    const bench = getInsuranceBenchmarks(min.wirePayload);
+    const quote = reconstructInsuranceQuoteLocally(profile, bench);
+    expect(quote.estimatedAnnualPremiumInr).toBeGreaterThan(0);
+    expect(quote.source).toBe('REMOTE_SERVER');
+  });
+
+  it('minimizes recruitment profile, enforces nested 422 gate, and computes role fit locally', () => {
+    const profile = RECRUITMENT_PRESETS[0].profile;
+    const classified = classifyRecruitmentProfile(profile);
+    expect(classified.flaggedPatterns.length).toBeGreaterThan(0);
+
+    const min = minimizeRecruitmentProfile(profile, true);
+    expect(min.wirePayload).toEqual({
+      eligibilityFlags: {
+        workAuthorized: true,
+        degreeVerified: true,
+        noticePeriodReady: true,
+      },
+      experienceBand: '3-5y',
+    });
+
+    // Rejects raw salary AND extra nested flags
+    expect(
+      validateRecruitmentPayload({
+        ...min.wirePayload,
+        currentCompensationInr: profile.currentCompensationInr,
+      }).ok
+    ).toBe(false);
+    expect(
+      validateRecruitmentPayload({
+        eligibilityFlags: { ...min.wirePayload.eligibilityFlags, extraFlag: true },
+        experienceBand: '3-5y',
+      }).ok
+    ).toBe(false);
+    expect(validateRecruitmentPayload(min.wirePayload).ok).toBe(true);
+
+    const bench = getRecruitmentBenchmarks(min.wirePayload);
+    const fit = reconstructRecruitmentFitLocally(profile, bench);
+    expect(fit.roleFitScore).toBeGreaterThan(50);
+    expect(fit.source).toBe('REMOTE_SERVER');
   });
 });

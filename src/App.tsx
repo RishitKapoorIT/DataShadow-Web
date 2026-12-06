@@ -278,7 +278,7 @@ export default function App() {
 
   const postEndpoint = useCallback(
     async (
-      endpoint: '/api/process' | '/api/recommend',
+      endpoint: '/api/process' | '/api/recommend' | '/api/insurance' | '/api/recruitment',
       body: unknown,
       retry = true
     ): Promise<Response> => {
