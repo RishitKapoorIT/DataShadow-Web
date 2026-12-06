@@ -472,6 +472,7 @@ export function InspectorPanel({
           )}
         </div>
       )}
+      
     </div>
   );
 }
